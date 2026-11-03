@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Request
@@ -70,6 +71,9 @@ def _capabilities_v2(adapter_version: str) -> dict[str, Any]:
         "skills": {"catalog_versions": [1], "load_versions": [1], "session_pinning": True},
         "references": {"uuid": True},
         "models": {"pre_call_authorization": True},
+        "tasks": {"group_analysis_versions": [1]},
+        "execution_limits_versions": [1],
+        "application_receipt_versions": [1],
         "applied_config_fields": _APPLIED_FIELDS,
         "editable_fields": _EDITABLE_FIELDS,
     }
@@ -103,7 +107,7 @@ def build_platform_app(
         return caps, result
 
     def _respond_body(caps: Any, result: Any) -> JSONResponse:
-        if result.status is Status.FAILED and result.error is not None:
+        if result.status in (Status.FAILED, Status.CANCELLED) and result.error is not None:
             envelope, status_code = error_envelope(
                 result.error.code.value, str(result.error))
             envelope["execution_id"] = caps.request.execution_id
@@ -134,7 +138,7 @@ def build_platform_app(
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=422, detail=f"invalid envelope: {str(exc)[:400]}") from exc
-        if model.function_task is not None:
+        if model.function_task is not None and model.function_task.function_key != "group_analysis":
             raise HTTPException(
                 status_code=422, detail="function_task_requires_respond")
 
@@ -160,7 +164,7 @@ def build_platform_app(
                         break
                 if result_obj is None:
                     result_obj = _BareResult()
-                if result_obj.status is Status.FAILED and result_obj.error is not None:
+                if result_obj.status in (Status.FAILED, Status.CANCELLED) and result_obj.error is not None:
                     envelope, _ = error_envelope(result_obj.error.code.value, str(result_obj.error))
                     seq += 1
                     yield _sse({"seq": seq, "kind": "error",
@@ -172,12 +176,14 @@ def build_platform_app(
                                     if k != "_evidence_tool_calls"}}})
                 else:
                     seq += 1
+                    response_body = build_response(caps.request, result_obj, caps=caps)
+                    # StreamEvent 只提供 metadata，引用需显式搬入该字段。
+                    response_body["metadata"]["used_context_refs"] = response_body["used_context_refs"]
                     yield _sse({"seq": seq, "kind": "done",
                                 "trace_id": model.execution_id,
                                 "content": result_obj.reply,
                                 "framework": "workflow",
-                                "metadata": build_response(
-                                    caps.request, result_obj, caps=caps)["metadata"]})
+                                "metadata": response_body["metadata"]})
             finally:
                 platform_context.reset_capabilities(token)
 
@@ -197,6 +203,10 @@ def build_platform_app(
         if not _bearer_ok(request):
             raise HTTPException(status_code=401, detail="unauthorized")
         execution_id = str((payload or {}).get("execution_id") or "")
+        try:
+            execution_id = str(uuid.UUID(execution_id))
+        except ValueError:
+            return JSONResponse({"run_id": execution_id, "cancelled": False, "reason": "not_found_or_finished"})
         outcome = runner.cancel(execution_id)
         return JSONResponse(outcome)
 

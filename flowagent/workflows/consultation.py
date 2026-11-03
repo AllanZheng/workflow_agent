@@ -135,18 +135,17 @@ def build_consultation_workflow(*, system_base: str = "你是风险会商助手�
 
 async def _code_driven_search(ctx: Any, tools: "_WikiOnlyTools", materials: str) -> str:
     """required 模式的代码发起检索：取第一个知识工具，成功结果进证据与提示。"""
-    from flowagent.core.context import BudgetExceeded
+    from flowagent.core.context import BudgetExceeded, await_capability, await_remote_tool
 
-    specs = await tools.list()
+    specs = await await_capability(ctx, tools.list())
     if not specs:
         return ""
     ctx.check_cancel()
     try:
         await ctx.budget.reserve_tool()
-    except BudgetExceeded:
-        return ""
-    ctx.usage.mcp_attempts += 1
-    result = await tools.call(specs[0].name, {"query": materials[:120]})
+    except BudgetExceeded as exc:
+        raise FlowAgentCoreError(ErrorCode.TOOL_BUDGET_EXCEEDED, str(exc)) from exc
+    result = await await_remote_tool(ctx, lambda: tools.call(specs[0].name, {"query": materials[:120]}))
     ctx.record_tool(specs[0].name, {"query": materials[:120]}, result,
                     remote_name=tools._remote_name(specs[0]))
     if result.status != "success" or not isinstance(result.value, dict):
@@ -193,10 +192,9 @@ async def _validate_with_repair(ctx: Any, stage: str, draft_text: str):
         await ctx.budget.reserve_model()
     except BudgetExceeded as exc:
         raise FlowAgentCoreError(ErrorCode.MODEL_BUDGET_EXCEEDED, str(exc)) from exc
-    ctx.usage.model_requests += 1
     repaired = None
     feedback = _validate_with_repair.__doc__ or ""
-    async for event in ctx.model.stream(
+    async for event in ctx.stream_model(
         [{"role": "system", "content": _stage_system(stage, "off") + " 你上一版输出未通过校验，请修正。"},
          {"role": "user", "content": f"上一版输出：\n{draft_text[:4000]}\n\n请重新输出符合 schema 的单个 JSON 对象。"}],
         [], {},
