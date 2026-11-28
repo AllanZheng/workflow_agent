@@ -57,3 +57,4 @@ python -m pytest tests/test_native_live.py -m live -ra          # 真实模型/M
 
 - 旧 YAML 引擎（LangGraph/managed_yaml/checkpoint）已在 V3 重构 M4 退役；依赖旧协议的环境继续绑定旧制品。
 - 详细设计与测试方案见仓库外 docs/features/agent平台演进。
+- 下一版 V3.1（待实施）：本地 `docs/features/v3-standalone-acceptance/` 中的技术方案、实施计划与测试计划；文档按约定不入库。
