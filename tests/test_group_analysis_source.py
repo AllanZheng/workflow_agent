@@ -91,6 +91,16 @@ async def test_legacy_page_iterator_still_yields_lists():
     assert pages == [[message(1)]]
 
 
+@pytest.mark.parametrize('value,missing', [(None, True), (None, False), ('false', False), (0, False)])
+async def test_missing_or_non_boolean_page_end_is_not_complete(value, missing):
+    page = {'items': [message(1)]}
+    if not missing:
+        page['has_more'] = value
+    with pytest.raises(ImError) as error:
+        await fetch([page], max_pages_per_segment=1)
+    assert error.value.code == 'im_error'
+
+
 @pytest.mark.parametrize('bad', [message(1, 'broken'), message(1, '2026-11-20T00:00:00'), message(True)])
 async def test_invalid_message_cannot_be_reported_as_complete(bad):
     result, _ = await fetch([{'items': [bad, message(2)], 'has_more': False}])

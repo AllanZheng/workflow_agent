@@ -13,6 +13,12 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _require(condition, message):
+    """验收条件在普通和优化解释器中都必须执行。"""
+    if not condition:
+        raise RuntimeError(str(message))
+
+
 def run_smoke(compose_file: Path, config: Path, output: Path) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     project = 'flowagent-v31-' + uuid.uuid4().hex[:10]
@@ -56,7 +62,7 @@ def run_smoke(compose_file: Path, config: Path, output: Path) -> dict:
         deadline = time.monotonic() + 60
         while True:
             try:
-                assert json.loads(request('/health'))['ok']
+                _require(json.loads(request('/health'))['ok'], '原生服务健康检查未通过')
                 break
             except (RuntimeError, AssertionError, json.JSONDecodeError):
                 if time.monotonic() >= deadline:
@@ -67,20 +73,20 @@ def run_smoke(compose_file: Path, config: Path, output: Path) -> dict:
             'message': '分析本群2026年11月20日到2026年11月21日，按风险类、建议类统计'}}
         result = json.loads(request('/runs', payload))
         (output / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf8')
-        assert result['status'] == 'completed', result
-        assert result['output']['analysis_result']['statistics']['total_messages'] == 30
-        assert result['usage']['model_requests'] == 2 and result['usage']['mcp_attempts'] == 1
+        _require(result['status'] == 'completed', result)
+        _require(result['output']['analysis_result']['statistics']['total_messages'] == 30, '群分析未返回 30 条分类结果')
+        _require(result['usage']['model_requests'] == 2 and result['usage']['mcp_attempts'] == 1, '模型或 MCP 调用数不符合预期')
         events = [json.loads(line[6:]) for line in request('/runs/stream', payload).splitlines() if line.startswith('data: ')]
-        assert [e['seq'] for e in events] == list(range(len(events)))
-        assert len([e for e in events if e['kind'] == 'run.finished']) == 1
-        assert events[-1]['data']['result']['status'] == 'completed'
+        _require([e['seq'] for e in events] == list(range(len(events))), 'SSE 事件序号不连续')
+        _require(len([e for e in events if e['kind'] == 'run.finished']) == 1, 'SSE 应有且仅有一个终态')
+        _require(events[-1]['data']['result']['status'] == 'completed', 'SSE 群分析未完成')
         report['checks']['CON-02-business'] = True
         receipt = command(['logs', '--no-color', 'im-tools-mcp']).stdout
-        assert 'group_analysis_input' in receipt
+        _require('group_analysis_input' in receipt, '缺少 IM 取数回执')
         command(['stop', 'im-tools-mcp'])
         failure = json.loads(request('/runs', payload))
-        assert failure['status'] in ('failed', 'degraded'), failure
-        assert failure['recovery']['primary_error']['code'] == 'CAPABILITY_UNAVAILABLE'
+        _require(failure['status'] in ('failed', 'degraded'), failure)
+        _require(failure['recovery']['primary_error']['code'] == 'CAPABILITY_UNAVAILABLE', 'MCP 断连未保留能力不可用错误')
         report['checks']['CON-03-unavailable'] = True
         report['ok'] = True
     except Exception as error:

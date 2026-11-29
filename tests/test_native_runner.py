@@ -27,7 +27,7 @@ from flowagent.core.contracts import (
     WorkflowSpec,
 )
 from flowagent.core.runner import AUTONOMOUS_SYSTEM_PROMPT, Runner, RuntimePolicy
-from tests.native_helpers import FakeModel, completed_event, make_context
+from tests.native_helpers import AsyncBarrier, FakeModel, completed_event, make_context
 
 pytestmark = pytest.mark.anyio
 
@@ -214,7 +214,7 @@ async def test_r03_workflow_error_single_fallback_never_autonomous():
 
 async def test_r04_concurrent_runs_are_isolated():
     """R04：两请求并行，一个失败一个完成；上下文/run_id/usage/证据互不串用。"""
-    barrier = asyncio.Barrier(2)  # 同步点：保证两请求真实并行重叠
+    barrier = AsyncBarrier(2)  # 同步点：保证两请求真实并行重叠
     made: list = []
     calls = {"job": 0}
 

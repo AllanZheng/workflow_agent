@@ -28,7 +28,7 @@ from flowagent.core.context import RunContext as _RunContext
 if not hasattr(_contracts, "RunContext"):
     _contracts.RunContext = _RunContext  # type: ignore[attr-defined]
 
-from tests.native_helpers import ScriptedClock, make_context  # noqa: E402
+from tests.native_helpers import AsyncBarrier, ScriptedClock, make_context  # noqa: E402
 
 pytestmark = pytest.mark.anyio
 
@@ -58,7 +58,7 @@ async def _race_reserve(budget: Budget, kind: str, *, fallback: bool = False) ->
 
     返回 (成功数, 被拒数)；被拒方抛 BudgetExceeded 且不得增加已消耗量。
     """
-    barrier = asyncio.Barrier(2)
+    barrier = AsyncBarrier(2)
 
     async def attempt() -> bool:
         await barrier.wait()  # 同一时刻发起预占，制造真实竞争

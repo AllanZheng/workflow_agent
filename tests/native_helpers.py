@@ -21,6 +21,21 @@ from flowagent.core.contracts import (
 from flowagent.core.context import RunContext  # RunContext 定义在 context 而非 contracts
 
 
+class AsyncBarrier:
+    """测试用单轮同步点，Python 3.10 也可确保两个协程同时进入竞争阶段。"""
+
+    def __init__(self, parties: int):
+        self._remaining = parties
+        self._ready = asyncio.Event()
+
+    async def wait(self):
+        # 检查和递减之间不 await，保持同一事件循环中的原子到达计数。
+        self._remaining -= 1
+        if self._remaining == 0:
+            self._ready.set()
+        await self._ready.wait()
+
+
 class FakeModel:
     """脚本化模型：turns 依次消费；每项为事件列表（异步生成器产出）或异常。
 

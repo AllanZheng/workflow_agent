@@ -220,7 +220,9 @@ class ImClient:
             if any(not isinstance(item, dict) for item in items):
                 raise ImError('im_error', '消息列表包含非对象条目，不能确认窗口完整性')
             page = items
-            has_more = bool(payload.get('has_more'))
+            if type(payload.get('has_more')) is not bool:
+                raise ImError('im_error', '消息列表 has_more 必须为布尔值，无法证明分页已结束')
+            has_more = payload['has_more']
             yield MessagePage(items=page, has_more=has_more)
             if not has_more or not page:
                 return

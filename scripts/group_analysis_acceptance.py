@@ -20,7 +20,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.group_analysis_verifier import (  # noqa: E402
-    digest, file_digest, finalize_acceptance, load_manifest, timestamp, verify_result, write_json,
+    CASES, CASE_CAUSES, digest, file_digest, finalize_acceptance, load_manifest, timestamp, verify_result, write_json,
 )
 
 __all__ = ['load_manifest', 'collect_source', 'verify_result', 'finalize_acceptance', 'run_case']
@@ -70,11 +70,17 @@ def collect_source(manifest: dict, im_base_url: str, token: str) -> list[dict]:
     raise ValueError('cannot prove complete IM source within 100 pages')
 
 
-def read_receipts(path: Path) -> list[dict]:
+def receipt_files(path: Path) -> list[Path]:
+    """封存副本不是本轮输入；原始日志只按本次尝试的偏移读取。"""
+    return [p for p in sorted(path.glob('*.log')) if not p.name.endswith('.snapshot.log')] if path.is_dir() else [path]
+
+
+def read_receipts(path: Path, *, offsets: dict[Path, int] | None = None) -> list[dict]:
     receipts = []
-    files = sorted(path.glob('*.log')) if path.is_dir() else [path]
-    for file in files:
-        for line in file.read_text(encoding='utf8', errors='replace').splitlines():
+    for file in receipt_files(path):
+        data = file.read_bytes()
+        start = (offsets or {}).get(file, 0)
+        for line in data[start if start <= len(data) else 0:].decode('utf8', errors='replace').splitlines():
             try:
                 row = json.loads(line[line.index('{'):])
                 if row.get('event') in ('group_analysis_input', 'group_analysis_error', 'mcp_discovery_failed'):
@@ -92,22 +98,45 @@ def wheel_fingerprint(wheel: Path) -> str:
     return hashlib.sha256(json.dumps(modules, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, entry: str,
+class ConfigurationError(ValueError):
+    """配置错误与实际外部调用失败使用不同退出码。"""
+
+
+def _run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, entry: str,
              expectation: str, receipts_path: Path, base_url: str = '', expected_cause: str | None = None,
-             executable: str | None = None, case_id: str | None = None, env: dict | None = None) -> dict:
+             executable: str | None = None, case_id: str | None = None, env: dict | None = None,
+             receipt_offsets: dict[Path, int] | None = None) -> dict:
     """一 case 一次业务执行；源数据前后各读取，变化即拒绝采纳。"""
     env = dict(os.environ if env is None else env)
     env.pop('PYTHONPATH', None)
     env.update(PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
-    manifest = load_manifest(manifest_path)
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, ValueError, TypeError) as error:
+        raise ConfigurationError('invalid manifest: '+str(error)) from error
     if not config.is_file() or not wheel.is_file():
-        raise ValueError('config and actual wheel files are required')
+        raise ConfigurationError('config and actual wheel files are required')
     required = ['IM_BASE_URL', 'IM_TOOLS_MCP_TOKEN']
     missing = [key for key in required if not env.get(key)]
     if missing:
-        raise ValueError('missing live configuration: '+', '.join(missing))
+        raise ConfigurationError('missing live configuration: '+', '.join(missing))
+    case_id = case_id or output.name
+    if case_id in CASES and CASES[case_id] != (entry, expectation):
+        raise ConfigurationError('case id does not match entry/expectation')
+    bound_cause = CASE_CAUSES.get(case_id)
+    if bound_cause:
+        if expected_cause not in (None, bound_cause):
+            raise ConfigurationError('case id requires cause '+bound_cause)
+        expected_cause = bound_cause
     if expectation == 'unavailable' and expected_cause not in ('im_unauthorized', 'mcp_unreachable'):
-        raise ValueError('unavailable expectation requires an explicit cause')
+        raise ConfigurationError('unavailable expectation requires an explicit cause')
+    metadata_path = output.parent/'run.json'
+    manifest_hash = digest(manifest)
+    if metadata_path.exists():
+        previous = json.loads(metadata_path.read_text(encoding='utf8'))
+        frozen = output.parent/'manifest.json'
+        if previous.get('manifest_sha256') != manifest_hash or not frozen.is_file() or digest(load_manifest(frozen)) != manifest_hash:
+            raise ConfigurationError('manifest drift: a run must use its frozen human annotations')
     golden = collect_source(manifest, env['IM_BASE_URL'], env['IM_TOOLS_MCP_TOKEN'])
     if {row['message_ref'] for row in golden} != {row['message_ref'] for row in manifest['gold_labels']}:
         raise ValueError('source_drift: IM window does not match 30 annotated refs')
@@ -116,15 +145,16 @@ def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, en
     if expectation == 'empty' and source:
         raise ValueError('empty window actually contains messages')
     output.mkdir(parents=True, exist_ok=True)
-    metadata_path = output.parent/'run.json'
     metadata = {'run_id': uuid.uuid4().hex, 'wheel_sha256': file_digest(wheel), 'source_sha256': digest(golden),
+                'manifest_sha256': manifest_hash,
                 'git_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).resolve().parents[1], text=True).strip()}
     if metadata_path.exists():
         previous = json.loads(metadata_path.read_text(encoding='utf8'))
-        if any(previous.get(k) != metadata[k] for k in ('wheel_sha256', 'source_sha256', 'git_commit')):
+        if any(previous.get(k) != metadata[k] for k in ('wheel_sha256', 'source_sha256', 'git_commit', 'manifest_sha256')):
             raise ValueError('source/artifact drift within acceptance run')
         metadata = previous
     else:
+        write_json(output.parent/'manifest.json', manifest)
         write_json(metadata_path, metadata)
     case_id = case_id or output.name
     local = ZoneInfo('Asia/Shanghai')
@@ -138,6 +168,7 @@ def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, en
     write_json(output/'source.json', source)
     started = datetime.now(timezone.utc).isoformat()
     report = {**metadata, 'schema_version': 1, 'case_id': case_id, 'entry': entry, 'expectation': expectation,
+              'expected_cause': expected_cause,
               'source_sha256': digest(source), 'started_at': started, 'executed': True, 'skipped': False,
               'provenance': 'live-business', 'ok': False, 'checks': {}}
     try:
@@ -166,6 +197,8 @@ def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, en
             completed = subprocess.run([executable, 'run', '--config', str(config), '--input-file', str(output/'request.json')],
                                        env=env, cwd=output, capture_output=True, text=True, encoding='utf8', timeout=120, check=False)
             (output/'cli.stderr.log').write_text(completed.stderr, encoding='utf8')
+            if receipt_offsets is not None:
+                receipt_offsets[output/'cli.stderr.log'] = 0
             if not completed.stdout.strip():
                 raise RuntimeError('flowagent returned no JSON: '+completed.stderr[-2000:])
             result = json.loads(completed.stdout)
@@ -189,7 +222,7 @@ def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, en
             else:
                 result = json.loads(text)
         write_json(output/'result.json', result)
-        receipts = read_receipts(receipts_path)
+        receipts = read_receipts(receipts_path, offsets=receipt_offsets)
         (output/'receipts.jsonl').write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in receipts)+'\n', encoding='utf8')
         source_after = collect_source(effective, env['IM_BASE_URL'], env['IM_TOOLS_MCP_TOKEN'])
         write_json(output/'source_after.json', source_after)
@@ -217,6 +250,28 @@ def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, en
     return report
 
 
+def run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, entry: str,
+             expectation: str, receipts_path: Path, base_url: str = '', expected_cause: str | None = None,
+             executable: str | None = None, case_id: str | None = None, env: dict | None = None) -> dict:
+    """先撤销旧 PASS，再开始预检；任何失败都留下本次失败报告。"""
+    output.mkdir(parents=True, exist_ok=True)
+    failure = {'schema_version': 1, 'case_id': case_id or output.name, 'ok': False, 'executed': False,
+               'skipped': False, 'checks': {'preflight': False}, 'status': 'running'}
+    write_json(output/'report.json', failure)
+    try:
+        offsets = {p: p.stat().st_size for p in receipt_files(receipts_path) if p.is_file()}
+        return _run_case(config=config, manifest_path=manifest_path, wheel=wheel, output=output, entry=entry,
+                         expectation=expectation, receipts_path=receipts_path, base_url=base_url,
+                         expected_cause=expected_cause, executable=executable, case_id=case_id, env=env,
+                         receipt_offsets=offsets)
+    except Exception as error:
+        failure.update(status='failed', error=f'{type(error).__name__}: {error}',
+                       failure_kind='configuration' if isinstance(error, ConfigurationError) else 'external')
+        write_json(output/'report.json', failure)
+        print(failure['error'], file=sys.stderr)
+        return failure
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--finalize', type=Path)
@@ -239,8 +294,12 @@ def main(argv=None):
                               receipts_path=args.receipts.resolve(), output=args.output.resolve(), entry=args.entry,
                               expectation=args.expect, base_url=args.base_url, expected_cause=args.cause, executable=args.flowagent)
         print(json.dumps(report, ensure_ascii=False))
-        return 0 if report['ok'] else 1
+        return 0 if report['ok'] else 2 if report.get('failure_kind') == 'configuration' else 1
     except (ValueError, OSError) as error:
+        if args.output is not None:
+            args.output.mkdir(parents=True, exist_ok=True)
+            write_json(args.output/'report.json', {'ok': False, 'executed': False, 'checks': {'configuration': False},
+                                                  'error': str(error), 'failure_kind': 'configuration'})
         print(f'[验收配置错误] {error}', file=sys.stderr)
         return 2
 

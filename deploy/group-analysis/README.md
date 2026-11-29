@@ -58,7 +58,9 @@ python scripts/group_analysis_acceptance.py --finalize artifacts/live-business -
 
 先创建 artifacts 目录。每个用例启动自己的 native/MCP 进程；IM 故障用例仅替换子进程令牌，源数据读取保持有效身份。HTTP 正向 3 次、CLI/SSE 各一次，再检查空窗、partial、IM 鉴权失败及 MCP 不可达。缺配置或示例 manifest 不能换成 skip。
 
-自动通过后，finalize 会写出 review-template.json；复制为 review.json，核对报告后填写 reviewer、reviewed_at（带时区）、verdict、notes，保留 run_id、wheel/source SHA 与 case_report_sha256。重新 finalize 只核对既有证据，不重跑模型。缺人审为 pending_manual，未执行或失败的自动用例为 failed。
+首次执行会在验收根目录冻结 manifest.json 和摘要；同一 run_id 不允许改动人工分类或关键风险标注。复跑只读取本次尝试追加的日志，旧 snapshot 不参与判定；预检失败也会撤销该 case 的旧 PASS。
+
+自动通过后，finalize 会写出 review-template.json；复制为 review.json，核对报告后填写 reviewer、reviewed_at（带时区）、verdict、notes，保留 run_id、git_commit、wheel/source/manifest SHA 与 case_report_sha256。重新 finalize 按冻结标注复算封存证据，不重跑模型。仅缺人审为 pending_manual；无效人审、明确 verdict=fail 或失败的自动用例均为 failed，review_state 可区分具体原因。
 
 单个用例也可直接调用（服务应专用于该 case，并把原生/MCP stderr 保存到 case 目录）：
 
@@ -66,7 +68,7 @@ python scripts/group_analysis_acceptance.py --finalize artifacts/live-business -
 python scripts/group_analysis_acceptance.py --config configs/group-analysis.native.json --manifest artifacts/actual-manifest.json --wheel dist/flowagent-0.11.0-py3-none-any.whl --entry http --base-url http://127.0.0.1:8080 --expect complete --receipts artifacts/run/http-1 --output artifacts/run/http-1
 ```
 
---wheel 必须是实际运行的制品，工具会比较运行代码指纹；CLI 可另传 --flowagent 指定安装入口。空窗用 --expect empty，截断用 --expect partial；失败用 --expect unavailable 并指定 --cause im_unauthorized 或 mcp_unreachable。归一化回执与日志快照封存后再计算哈希，后续关闭日志不会使人审绑定失效。
+--wheel 必须是实际运行的制品，工具会比较运行代码指纹；CLI 可另传 --flowagent 指定安装入口。空窗用 --expect empty，截断用 --expect partial；失败用 --expect unavailable，目录名 im-unauthorized/mcp-unreachable 分别绑定对应原因，--cause 必须与之匹配。归一化回执与日志快照封存后再计算哈希，后续关闭日志不会使人审绑定失效。外部执行或验收失败退出 1，配置错误退出 2。
 
 手动 GitHub 工作流 `group-analysis-live.yml` 从 secrets 读取 MODEL_*、IM_BASE_URL、IM_TOOLS_MCP_TOKEN、GROUP_ANALYSIS_ACCEPTANCE_MANIFEST_JSON。选择能访问这些实际端点的 runner；自动通过只表示等待人工核对。本期保留 0.11.0，真实业务与远端矩阵通过后再升 0.12.0。
 

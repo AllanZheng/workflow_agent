@@ -171,7 +171,12 @@ def test_unavailable_must_fail_for_the_expected_reason(acceptance, golden):
 
 def write_review_fixture(directory, golden):
     """模拟验收工具已保存的完整九场景证据，专门测试汇总和人审绑定。"""
-    meta = {'run_id': 'acceptance-1', 'wheel_sha256': 'a'*64, 'source_sha256': 'b'*64, 'git_commit': 'commit'}
+    def canonical(value):
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+    meta = {'run_id': 'acceptance-1', 'wheel_sha256': 'a'*64, 'source_sha256': canonical(golden[1]),
+            'manifest_sha256': canonical(golden[0]), 'git_commit': 'commit'}
+    (directory/'manifest.json').write_text(json.dumps(golden[0]), encoding='utf8')
     (directory/'run.json').write_text(json.dumps(meta), encoding='utf8')
     cases = {'http-1': ('http', 'complete'), 'http-2': ('http', 'complete'), 'http-3': ('http', 'complete'),
              'cli': ('cli', 'complete'), 'sse': ('sse', 'complete'), 'empty': ('http', 'empty'),
@@ -184,13 +189,18 @@ def write_review_fixture(directory, golden):
         folder.mkdir()
         manifest, source, result, receipts = case_values(golden, expectation)
         result['run_id'] = 'native-'+case
+        cause = {'im-unauthorized': 'im_unauthorized', 'mcp-unreachable': 'mcp_unreachable'}.get(case)
+        if case == 'mcp-unreachable':
+            receipts = [{'event': 'mcp_discovery_failed', 'server': 'im', 'cause_type': 'ConnectError'}]
         report = {**meta, 'schema_version': 1, 'case_id': case, 'entry': entry, 'expectation': expectation,
-                  'actual_status': result['status'], 'ok': True, 'executed': True, 'skipped': False,
+                  'actual_status': result['status'], 'expected_cause': cause, 'source_sha256': canonical(source),
+                  'ok': True, 'executed': True, 'skipped': False,
                   'provenance': 'live-business', 'checks': {'verified': True}, 'artifact_sha256': {}}
         artifacts = {'request.json': {}, 'source.json': source, 'result.json': result, 'receipts.jsonl': receipts}
         for name, value in artifacts.items():
             path = folder/name
-            path.write_text(json.dumps(value, ensure_ascii=False), encoding='utf8')
+            path.write_text('\n'.join(json.dumps(row, ensure_ascii=False) for row in value) if name == 'receipts.jsonl'
+                            else json.dumps(value, ensure_ascii=False), encoding='utf8')
             report['artifact_sha256'][name] = hashlib.sha256(path.read_bytes()).hexdigest()
         report_file = folder/'report.json'
         report_file.write_text(json.dumps(report), encoding='utf8')

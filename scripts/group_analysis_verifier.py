@@ -12,6 +12,8 @@ CASES = {'http-1': ('http', 'complete'), 'http-2': ('http', 'complete'), 'http-3
          'partial': ('http', 'partial'), 'im-unauthorized': ('http', 'unavailable'),
          'mcp-unreachable': ('http', 'unavailable')}
 
+CASE_CAUSES = {'im-unauthorized': 'im_unauthorized', 'mcp-unreachable': 'mcp_unreachable'}
+
 
 def timestamp(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
@@ -71,7 +73,7 @@ def verify_result(result: dict, source: list[dict], manifest: dict, expectation:
         checks[name] = bool(condition)
 
     try:
-        check('reply', isinstance(result.get('reply'), str) and bool(result['reply'].strip()))
+        check('reply', isinstance(result.get('reply'), str) and (expectation == 'unavailable' or bool(result['reply'].strip())))
         if expectation == 'unavailable':
             check('failure_status', result.get('status') in ('failed', 'degraded'))
             primary = result.get('recovery', {}).get('primary_error') or result.get('error') or {}
@@ -147,10 +149,12 @@ def verify_result(result: dict, source: list[dict], manifest: dict, expectation:
 
 
 def finalize_acceptance(run_dir: Path, review_path: Path) -> dict:
-    """不重跑模型；绑定已有证据及人审，空集合或旧 review 均不能通过。"""
-    checks = {}
+    """按冻结标注复算封存证据；缺失、无效和明确拒绝的人审分别处理。"""
+    checks, review_state = {}, 'missing'
     try:
         metadata = json.loads((run_dir/'run.json').read_text(encoding='utf8'))
+        manifest = load_manifest(run_dir/'manifest.json')
+        checks['frozen_manifest'] = metadata.get('manifest_sha256') == digest(manifest)
         hashes, native_ids = {}, []
         for case, (entry, expectation) in CASES.items():
             folder, report_path = run_dir/case, run_dir/case/'report.json'
@@ -160,32 +164,46 @@ def finalize_acceptance(run_dir: Path, review_path: Path) -> dict:
                 valid = report.get('ok') is True and report.get('executed') is True and not report.get('skipped')
                 valid = valid and bool(report.get('checks')) and all(value is True for value in report['checks'].values())
                 valid = valid and (report['entry'], report['expectation'], report['case_id']) == (entry, expectation, case)
+                valid = valid and report.get('expected_cause') == CASE_CAUSES.get(case)
                 valid = valid and report.get('provenance') == 'live-business'
-                valid = valid and all(report.get(k) == metadata.get(k) for k in ('run_id', 'wheel_sha256', 'git_commit'))
+                valid = valid and all(report.get(k) == metadata.get(k) for k in ('run_id', 'wheel_sha256', 'git_commit', 'manifest_sha256'))
                 valid = valid and all(name in report['artifact_sha256'] for name in ('request.json', 'source.json', 'result.json', 'receipts.jsonl'))
                 for name, expected in report['artifact_sha256'].items():
                     path = folder/name
                     valid = valid and path.resolve().is_relative_to(folder.resolve()) and file_digest(path) == expected
                 native = json.loads((folder/'result.json').read_text(encoding='utf8'))
+                source = json.loads((folder/'source.json').read_text(encoding='utf8'))
+                receipts = [json.loads(line) for line in (folder/'receipts.jsonl').read_text(encoding='utf8').splitlines() if line.strip()]
+                # 不能只信 report 中的绿色布尔值；重新核对原始结果、来源和该场景的特定故障。
+                valid = valid and report.get('source_sha256') == digest(source)
+                valid = valid and (not source if expectation == 'empty' else digest(source) == metadata.get('source_sha256'))
+                verdict = verify_result(native, source, manifest, expectation, receipts=receipts, expected_cause=CASE_CAUSES.get(case))
+                valid = valid and verdict['ok']
                 native_ids.append(native['run_id'])
                 checks[case] = bool(valid)
-            except (OSError, KeyError, TypeError, ValueError):
+            except (OSError, KeyError, TypeError, ValueError, AttributeError):
                 checks[case] = False
         checks['independent_executions'] = len(native_ids) == len(CASES) and len(set(native_ids)) == len(CASES)
         template = {**metadata, 'case_report_sha256': hashes, 'reviewer': '', 'reviewed_at': '', 'verdict': '', 'notes': ''}
         write_json(run_dir/'review-template.json', template)
         try:
             review = json.loads(review_path.read_text(encoding='utf8'))
-            checks['manual_review'] = (review.get('verdict') == 'pass' and bool(review.get('reviewer'))
-                                       and bool(review.get('notes')) and bool(timestamp(review['reviewed_at']))
-                                       and review.get('case_report_sha256') == hashes
-                                       and all(review.get(k) == metadata.get(k) for k in ('run_id', 'wheel_sha256', 'source_sha256')))
-        except (OSError, KeyError, ValueError, TypeError):
+            bound = (review.get('verdict') in ('pass', 'fail') and bool(review.get('reviewer', '').strip())
+                     and bool(review.get('notes', '').strip()) and bool(timestamp(review['reviewed_at']))
+                     and review.get('case_report_sha256') == hashes
+                     and all(review.get(k) == metadata.get(k) for k in ('run_id', 'wheel_sha256', 'source_sha256', 'manifest_sha256', 'git_commit')))
+            review_state = ('approved' if review['verdict'] == 'pass' else 'rejected') if bound else 'invalid'
+            checks['manual_review'] = review_state == 'approved'
+        except FileNotFoundError:
             checks['manual_review'] = False
-    except (OSError, ValueError, TypeError):
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            review_state = 'invalid'
+            checks['manual_review'] = False
+    except (OSError, ValueError, TypeError, AttributeError):
         checks['run_metadata'] = False
-    summary = {'ok': bool(checks) and all(checks.values()), 'checks': checks}
-    summary['status'] = 'accepted' if summary['ok'] else 'pending_manual' if checks.get('manual_review') is False and all(v for k, v in checks.items() if k != 'manual_review') else 'failed'
+    summary = {'ok': bool(checks) and all(checks.values()), 'checks': checks, 'review_state': review_state}
+    summary['status'] = ('accepted' if summary['ok'] else 'pending_manual'
+                         if review_state == 'missing' and all(v for k, v in checks.items() if k != 'manual_review') else 'failed')
     run_dir.mkdir(parents=True, exist_ok=True)
     write_json(run_dir/'summary.json', summary)
     return summary
