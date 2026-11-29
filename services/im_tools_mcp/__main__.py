@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import logging
 
 import uvicorn
 
@@ -16,6 +17,8 @@ from .config import Settings
 # 解析入口参数并启动主流程。
 # English: Run the main entry point.
 def main() -> int:
+    # 应用 INFO 回执必须能从服务 stderr 采集，不能只配置 uvicorn 自身日志。
+    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stderr)
     try:
         settings = Settings.from_env()
     except ValueError as exc:  # SettingsError：只含变量名与期望，不含令牌

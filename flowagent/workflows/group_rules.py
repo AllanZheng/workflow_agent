@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -64,6 +65,16 @@ class NeedsClarification(FlowAgentCoreError):
 
 # ---------------------------------------------------------------- 群目标
 
+def _conversation_id(target: Any) -> int | None:
+    """同时接受原生 JSON 和平台对象，不能把 bool/字符串强制变成群编号。"""
+    if target is None:
+        return None
+    value = target.get('conversation_id') if isinstance(target, Mapping) else getattr(target, 'conversation_id', None)
+    if type(value) is not int or value < 1:
+        raise FlowAgentCoreError(ErrorCode.INVALID_INPUT, 'analysis_target.conversation_id must be a positive integer')
+    return value
+
+
 def resolve_group_target(
     *,
     trusted_target: Any,
@@ -76,8 +87,8 @@ def resolve_group_target(
     名称解析不可用——除可信目标/本群指代外一律 needs_input。
     """
     diag: dict[str, Any] = {"source": "trusted_target" if trusted_target else "none"}
-    if trusted_target is not None and getattr(trusted_target, "conversation_id", None):
-        cid = int(trusted_target.conversation_id)
+    cid = _conversation_id(trusted_target)
+    if cid is not None:
         if _named_other_group(original_question, cid):
             # 点名其他群：不静默分析当前群，须澄清确认（§4.2）。
             raise _clarify_group(original_question)
@@ -156,7 +167,7 @@ def _parse_explicit_window(
         r"(?:(?P<sc>\d{1,2}[:：]\d{2}))?\s*(?:至|到|~|～|—)\s*"
         r"(?:(?P<ed>\d{4}(?:-\d{1,2}-\d{1,2}|年\d{1,2}月\d{1,2}日))\s*)?"
         r"(?:(?P<ec>\d{1,2}[:：]\d{2}))?", text)
-    if m and (m["sc"] or m["ec"]):
+    if m and (m["ed"] or m["sc"] or m["ec"]):
         try:
             start = _dt(m["sd"], m["sc"] or "00:00", now.tzinfo)
             end_date = m["ed"] or m["sd"]

@@ -20,6 +20,7 @@ DNS rebinding 防护保持关闭：服务部署在 compose 内网，调用方 Ho
 from __future__ import annotations
 
 import hmac
+import hashlib
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -39,6 +40,15 @@ from .tools import TOOL_HANDLERS, ToolInputError, error_payload
 from .window import WindowError
 
 logger = logging.getLogger(__name__)
+
+
+def _log_fetch_receipt(result: dict[str, Any]) -> None:
+    """只记录可关联的来源摘要，不把业务正文或令牌写进日志。"""
+    refs = sorted({item['message_ref'] for item in result['messages']})
+    digest = hashlib.sha256(json.dumps(refs, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+    logger.info(json.dumps({'event': 'group_analysis_input', 'conversation_id': result['conversation_id'],
+                            'window': result['window'], 'counts': result['counts'],
+                            'partial_reasons': result['partial_reasons'], 'returned_refs_sha256': digest}, ensure_ascii=False))
 
 #: 当前请求的 im 令牌（bearer wrapper 写入，工具回调读取）
 _current_im_token: ContextVar[str] = ContextVar("im_tools_mcp_token", default="")
@@ -161,12 +171,15 @@ def build_app(
             im = make_client(_current_im_token.get())
             async with im:
                 result = await handler(im, arguments, settings=settings)
-        except ToolInputError:
-            return _error_result(error_payload("invalid_arguments"))
-        except WindowError as exc:
+        except (ToolInputError, WindowError, ImError) as exc:
+            logger.warning(json.dumps({'event': 'group_analysis_error', 'tool': params.name,
+                                       'stage': 'fetch', 'code': exc.code}))
             return _error_result(error_payload(exc.code))
-        except ImError as exc:
-            return _error_result(error_payload(exc.code))
+        except Exception:
+            logger.exception('group_analysis_unexpected tool=%s', params.name)
+            raise
+        if params.name == 'fetch_group_analysis_input':
+            _log_fetch_receipt(result)
         text = json.dumps(result, ensure_ascii=False, sort_keys=True)
         return mcp_types.CallToolResult(
             content=[mcp_types.TextContent(type="text", text=text)],

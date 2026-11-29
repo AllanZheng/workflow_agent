@@ -29,6 +29,8 @@ class Settings:
     timeout_seconds: float = 10.0
     max_window_days: int = 31
     max_pages_per_segment: int = 100
+    max_analysis_messages: int = 1000
+    max_analysis_chars: int = 120000
 
     # 处理来自环境变量相关逻辑。
     # English: Build from env.
@@ -43,6 +45,8 @@ class Settings:
             timeout_seconds = float(env.get("IM_TOOLS_TIMEOUT_SECONDS", "10"))
             max_window_days = int(env.get("IM_TOOLS_MAX_WINDOW_DAYS", "31"))
             max_pages_per_segment = int(env.get("IM_TOOLS_MAX_PAGES_PER_SEGMENT", "100"))
+            max_analysis_messages = int(env.get('IM_TOOLS_MAX_ANALYSIS_MESSAGES', '1000'))
+            max_analysis_chars = int(env.get('IM_TOOLS_MAX_ANALYSIS_CHARS', '120000'))
         except ValueError as exc:
             raise SettingsError("IM_TOOLS_* 数值型变量必须为合法数字") from exc
         if not 1 <= port <= 65535:
@@ -53,6 +57,8 @@ class Settings:
             raise SettingsError("IM_TOOLS_MAX_WINDOW_DAYS 至少为 1")
         if max_pages_per_segment < 1:
             raise SettingsError("IM_TOOLS_MAX_PAGES_PER_SEGMENT 至少为 1")
+        if max_analysis_messages < 1 or max_analysis_chars < 1:
+            raise SettingsError('IM_TOOLS_MAX_ANALYSIS_MESSAGES/CHARS 必须为正整数')
         return Settings(
             base_url=base_url,
             shared_token=env.get("IM_TOOLS_MCP_TOKEN", "").strip(),
@@ -61,4 +67,6 @@ class Settings:
             timeout_seconds=timeout_seconds,
             max_window_days=max_window_days,
             max_pages_per_segment=max_pages_per_segment,
+            max_analysis_messages=max_analysis_messages,
+            max_analysis_chars=max_analysis_chars,
         )

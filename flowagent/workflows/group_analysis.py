@@ -167,7 +167,13 @@ async def _run_group_analysis(inputs: dict[str, Any], ctx: Any, cfg: dict[str, A
             ErrorCode.OUTPUT_INVALID, "fetch payload missing messages")
 
     upstream_partial = bool(raw.get("status") == "partial") or bool(raw.get("partial_reasons"))
-    messages = list(raw.get("messages") or [])
+    messages = raw.get('messages')
+    if not isinstance(messages, list) or any(not isinstance(item, dict) for item in messages):
+        raise FlowAgentCoreError(ErrorCode.OUTPUT_INVALID, 'fetch messages must be an array of objects')
+    received_refs = [item.get('message_ref') for item in messages]
+    # 来源标识必须唯一，不能在分类覆盖率中隐去重复或未知消息。
+    if any(not isinstance(ref, str) or not ref.strip() for ref in received_refs) or len(set(received_refs)) != len(received_refs):
+        raise FlowAgentCoreError(ErrorCode.OUTPUT_INVALID, 'fetch message_ref must be unique nonempty strings')
     if not messages:
         if upstream_partial:
             # 上游 partial 且未返回可用消息：执行错误，交兜底（不是"无消息"）。
@@ -193,6 +199,11 @@ async def _run_group_analysis(inputs: dict[str, Any], ctx: Any, cfg: dict[str, A
     unprocessed = [{"message_ref": ref, "reason": "message_too_large"} for ref in overlong]
     classified = len(assignments)
     received_unique = classified + len(failed_refs) + len(unprocessed)
+    failed_set, unprocessed_set = set(failed_refs), set(overlong)
+    if (set(assignments) & (failed_set | unprocessed_set) or failed_set & unprocessed_set
+            or set(assignments) | failed_set | unprocessed_set != set(received_refs)
+            or received_unique != len(received_refs)):
+        raise FlowAgentCoreError(ErrorCode.OUTPUT_INVALID, 'classification coverage does not partition received messages')
 
     if classified == 0:
         # 有消息但无可信分类：业务未完成（有意改变 #2），交唯一兜底。
@@ -232,6 +243,9 @@ async def _run_group_analysis(inputs: dict[str, Any], ctx: Any, cfg: dict[str, A
         "requested_taxonomy": {"text": original_question},
         "effective_taxonomy": {"categories": list(control.taxonomy)},
         "statistics": stats,
+        "received_refs": sorted(received_refs),
+        "assignments": [{'message_ref': ref, 'category': assignments[ref]} for ref in sorted(assignments)],
+        "failed_refs": sorted(failed_refs),
         "coverage": {
             "received_unique": received_unique,
             "classified": classified,
@@ -330,6 +344,7 @@ def _completed_no_messages(ctx: Any, control: GroupControl, raw: dict[str, Any])
         "requested_taxonomy": {"text": ctx.original_question},
         "effective_taxonomy": {"categories": list(control.taxonomy)},
         "statistics": {"total_messages": 0, "categories": []},
+        "received_refs": [], "assignments": [], "failed_refs": [], "report_refs": [],
         "coverage": {"received_unique": 0, "classified": 0, "failed": 0,
                      "unprocessed": 0, "upstream": raw.get("counts") or {}},
         "status": "complete", "partial_reasons": [],

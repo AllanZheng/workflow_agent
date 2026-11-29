@@ -304,9 +304,8 @@ class Runner:
                     route_reason = preflight_reason  # dependency_missing
         except FlowAgentCoreError as exc:
             return await self._handle_primary_error(ctx, request, exc, "preflight")
-        if (request.workflow == "group_analysis" and request.inputs.get("function_task")
-                and route_reason != "registered"):
-            # 平台显式固定任务禁用或缺依赖时，不能伪装为自主任务成功。
+        if request.workflow == "group_analysis" and route_reason != "registered":
+            # 原生和平台的显式固定任务均不能伪装为自主任务成功。
             ctx.budget.switch_path("fixed")
             return await self._handle_primary_error(
                 ctx, request, FlowAgentCoreError(ErrorCode.CAPABILITY_UNAVAILABLE,

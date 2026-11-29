@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -37,6 +38,14 @@ CONVERSATION_PAGE_SIZE = 100
 #: 指定会话的路径（/conversations/{id} 或 /conversations/{id}/messages），
 #: 用于把这类路径上的 403 归并为 group_not_found
 _SPECIFIC_CONVERSATION_RE = re.compile(r"/conversations/\d+")
+
+
+@dataclass(frozen=True)
+class MessagePage:
+    """保留翻页结束信号，不能由页数猜测是否取完。"""
+
+    items: list[dict[str, Any]]
+    has_more: bool
 
 
 class ImClient:
@@ -189,6 +198,14 @@ class ImClient:
         im 接口语义：默认页=最新一页，items 升序返回；before_id=当前页最老消息
         id 继续取更老一页；has_more 表示仍存在更老消息。
         """
+        # 保留旧消费者的 list 契约；V3 固定取数直接消费元数据版本。
+        async for page in self.iter_message_page_records(conversation_id, max_pages=max_pages, page_size=page_size):
+            yield page.items
+
+    async def iter_message_page_records(
+        self, conversation_id: int, *, max_pages: int = 100, page_size: int = MESSAGE_PAGE_SIZE,
+    ) -> AsyncIterator[MessagePage]:
+        """按 ID 游标分页，但不假定消息创建时间也严格单调。"""
         before_id: int | None = None
         for _ in range(max_pages):
             params: dict[str, Any] = {"page_size": page_size}
@@ -200,11 +217,14 @@ class ImClient:
             items = payload.get("items") if isinstance(payload, dict) else None
             if not isinstance(items, list):
                 raise ImError("im_error", "消息列表响应形状异常")
-            page = [item for item in items if isinstance(item, dict)]
-            if page:
-                before_id = page[0].get("id")
-                if not isinstance(before_id, int):
-                    raise ImError("im_error", "消息条目缺少 id")
-            yield page
-            if not payload.get("has_more") or not page:
+            if any(not isinstance(item, dict) for item in items):
+                raise ImError('im_error', '消息列表包含非对象条目，不能确认窗口完整性')
+            page = items
+            has_more = bool(payload.get('has_more'))
+            yield MessagePage(items=page, has_more=has_more)
+            if not has_more or not page:
                 return
+            cursor = page[0].get('id')
+            if type(cursor) is not int or cursor < 1 or (before_id is not None and cursor >= before_id):
+                raise ImError('im_error', '消息分页游标未前进或缺少有效 id')
+            before_id = cursor

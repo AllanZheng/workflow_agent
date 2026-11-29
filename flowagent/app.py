@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 from typing import Any
+import json
+import logging
 
 from flowagent.clients.mcp import McpServerConfig, McpSession
 from flowagent.clients.model import OpenAICompatibleModel
@@ -24,6 +26,8 @@ from flowagent.workflows.consultation import build_consultation_workflow
 from flowagent.workflows.group_analysis import build_group_analysis_workflow
 from flowagent.workflows.knowledge import build_knowledge_workflow
 
+logger = logging.getLogger('flowagent.app')
+
 
 class CompositeTools(Tools):
     """多 MCP 服务器聚合：目录合并（server__tool 天然无碰撞），按前缀路由调用。"""
@@ -40,7 +44,11 @@ class CompositeTools(Tools):
             try:
                 await session.open()
                 await session.list()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                # 失败会话也由当前所有者关闭，且不能静默丢失依赖错误。
+                await session.close()
+                logger.warning(json.dumps({'event': 'mcp_discovery_failed', 'server': config.name,
+                                           'code': 'CAPABILITY_UNAVAILABLE', 'cause_type': type(exc).__name__}))
                 continue
             self._sessions.append(session)
             self._routes[config.name] = session
