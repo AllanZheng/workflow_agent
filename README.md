@@ -29,6 +29,8 @@ HTTP：`POST /runs`（等待结果）、`POST /runs/stream`（SSE：run.started 
 
 独立群分析通过 `workflow_bindings.group_analysis.fetch_tool` 绑定已配置 MCP 服务中的工具别名；示例为 `im__fetch_group_analysis_input`，需配置 `IM_MCP_URL` 和对应访问权限。未使用的 MCP 服务可从示例中移除。独立执行不自动保存跨请求记忆，聊天历史由调用方传入。
 
+群分析专用配置为 `configs/group-analysis.native.json`，原生请求用 `inputs.analysis_target.conversation_id` 显式指定群。独立 Compose、令牌配置和调用方法见 [群分析运行手册](deploy/group-analysis/README.md)。返回的分类依据可独立复算，partial/needs_input 不代表完整业务成功。
+
 ## 平台模式（execution-v1 + V3 快照）
 
 ```bash

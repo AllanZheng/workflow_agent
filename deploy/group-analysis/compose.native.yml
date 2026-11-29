@@ -1,0 +1,35 @@
+services:
+  workflow:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    environment:
+      MODEL_BASE_URL: ${MODEL_BASE_URL:?MODEL_BASE_URL is required}
+      MODEL_API_KEY: ${MODEL_API_KEY:?MODEL_API_KEY is required}
+      MODEL_NAME: ${MODEL_NAME:?MODEL_NAME is required}
+      IM_MCP_URL: http://im-tools-mcp:8090/mcp/
+      IM_MCP_HEADERS_JSON: ${IM_MCP_HEADERS_JSON:?IM_MCP_HEADERS_JSON is required}
+      PYTHONIOENCODING: utf-8
+    volumes:
+      - "${CONFIG_FILE:-../../configs/group-analysis.native.json}:/app/config.json:ro"
+    ports:
+      - "127.0.0.1:${WORKFLOW_NATIVE_PORT:-8080}:8080"
+    depends_on:
+      im-tools-mcp:
+        condition: service_healthy
+  im-tools-mcp:
+    build:
+      context: ../..
+      dockerfile: services/im_tools_mcp/Dockerfile
+    environment:
+      IM_BASE_URL: ${IM_BASE_URL:?IM_BASE_URL is required}
+      IM_TOOLS_MCP_TOKEN: ${IM_TOOLS_MCP_TOKEN:?IM_TOOLS_MCP_TOKEN is required}
+      IM_TOOLS_MAX_ANALYSIS_MESSAGES: ${IM_TOOLS_MAX_ANALYSIS_MESSAGES:-1000}
+      IM_TOOLS_MAX_ANALYSIS_CHARS: ${IM_TOOLS_MAX_ANALYSIS_CHARS:-120000}
+    ports:
+      - "127.0.0.1:${IM_TOOLS_PORT:-8091}:8090"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20

@@ -1,3 +1,4 @@
+# 历史受管协议发布脚本；V3 原生配置使用 compose.native.yml，不调用本脚本。
 """群分析助手「发布脚本」（阶段 3）：向 Admin 配置库写入智能体发布内容。
 
 对照 demo_platform seed_phase1_workflow.py 的写入契约（零改 demo_platform /

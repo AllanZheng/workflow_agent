@@ -1,12 +1,16 @@
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+COPY pyproject.toml requirements.txt MANIFEST.in README.md CHANGELOG.md LICENSE ./
+COPY flowagent ./flowagent
+# 构建可安装 wheel 及完整 API 依赖，运行镜像不再从源码导入。
+RUN pip wheel --wheel-dir /wheels ".[api]"
+
 FROM python:3.12-slim
 
 WORKDIR /app
-COPY pyproject.toml requirements.txt MANIFEST.in README.md LICENSE ./
-COPY flowagent ./flowagent
-COPY services ./services
-RUN pip install --no-cache-dir \
-    --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-    ".[api]"
+COPY --from=builder /wheels /wheels
+RUN pip install --no-index --find-links=/wheels "flowagent[api]"
 
 ENV PYTHONIOENCODING=utf-8
 EXPOSE 8080
