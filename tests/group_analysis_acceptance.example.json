@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "conversation_id": 42,
+  "window": {
+    "start": "2026-11-20T00:00:00+08:00",
+    "end_exclusive": "2026-11-22T00:00:00+08:00"
+  },
+  "empty_window": {
+    "start": "2026-11-18T00:00:00+08:00",
+    "end_exclusive": "2026-11-19T00:00:00+08:00"
+  },
+  "taxonomy": [
+    "风险类",
+    "建议类"
+  ],
+  "gold_labels": [
+    {
+      "message_ref": "m1",
+      "category": "风险类",
+      "critical": true
+    },
+    {
+      "message_ref": "m2",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m3",
+      "category": "风险类",
+      "critical": true
+    },
+    {
+      "message_ref": "m4",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m5",
+      "category": "风险类",
+      "critical": true
+    },
+    {
+      "message_ref": "m6",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m7",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m8",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m9",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m10",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m11",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m12",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m13",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m14",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m15",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m16",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m17",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m18",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m19",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m20",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m21",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m22",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m23",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m24",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m25",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m26",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m27",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m28",
+      "category": "建议类",
+      "critical": false
+    },
+    {
+      "message_ref": "m29",
+      "category": "风险类",
+      "critical": false
+    },
+    {
+      "message_ref": "m30",
+      "category": "建议类",
+      "critical": false
+    }
+  ],
+  "example": true,
+  "instructions": "替换为真实群、固定窗口和人工标注后删除 example 标记；此模板不能作为真实业务通过证据。"
+}

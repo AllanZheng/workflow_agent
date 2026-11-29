@@ -48,10 +48,13 @@ completed / needs_input / partial = 0；degraded = 2；failed = 1；取消 = 130
 ## 测试
 
 ```bash
-python -m pytest tests -m "not installation and not live" -q   # 离线回归
+python scripts/audit_test_partitions.py --output artifacts/partitions.json
+python -m pytest tests -m "not live" --basetemp=artifacts/pytest-tmp  # 包含隔离安装与本地进程
 python -m pytest tests/test_native_installation.py -m installation -ra  # 制品安装验收
 python -m pytest tests/test_native_live.py -m live -ra          # 真实模型/MCP（显式）
 ```
+
+群分析真实验收使用 `tests/test_group_analysis_live.py`：需显式配置真实模型、IM 和人工标注 manifest；缺环境直接失败，自动通过后仍须人工核对。运行方法与制品指纹说明见 [群分析运行手册](deploy/group-analysis/README.md)。
 
 基准：`benchmarks/run.py --engine baseline-v3|native --suite business|financebench|tau2`（详见 benchmarks/manifests）。
 
@@ -59,4 +62,4 @@ python -m pytest tests/test_native_live.py -m live -ra          # 真实模型/M
 
 - 旧 YAML 引擎（LangGraph/managed_yaml/checkpoint）已在 V3 重构 M4 退役；依赖旧协议的环境继续绑定旧制品。
 - 详细设计与测试方案见仓库外 docs/features/agent平台演进。
-- 下一版 V3.1（待实施）：本地 `docs/features/v3-standalone-acceptance/` 中的技术方案、实施计划与测试计划；文档按约定不入库。
+- V3.1 本地方案与实施进度：`docs/features/v3-standalone-acceptance/`；真实业务验收和远端 CI 分别留证，文档按约定不入库。

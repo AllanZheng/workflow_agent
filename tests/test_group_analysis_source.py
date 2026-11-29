@@ -129,7 +129,8 @@ async def test_im_failure_codes_survive_the_transport(status, code):
     assert error.value.code == code
 
 
-async def test_failed_discovery_closes_session_and_does_not_block_chat(monkeypatch, caplog):
+@pytest.mark.parametrize('wrapped', [False, True])
+async def test_failed_discovery_closes_session_and_does_not_block_chat(monkeypatch, caplog, wrapped):
     closed = []
 
     class Unavailable:
@@ -137,6 +138,9 @@ async def test_failed_discovery_closes_session_and_does_not_block_chat(monkeypat
             self.config = config
 
         async def open(self):
+            if wrapped:
+                from flowagent.core.contracts import ErrorCode, FlowAgentCoreError
+                raise FlowAgentCoreError(ErrorCode.CAPABILITY_UNAVAILABLE, 'connection failed', cause=ConnectionRefusedError())
             raise ConnectionError('do-not-log-sensitive-detail')
 
         async def close(self):
@@ -150,6 +154,7 @@ async def test_failed_discovery_closes_session_and_does_not_block_chat(monkeypat
     assert closed == ['im']
     receipt = json.loads(caplog.records[-1].getMessage())
     assert receipt['server'] == 'im' and receipt['code'] == 'CAPABILITY_UNAVAILABLE'
+    assert receipt['cause_type'] == ('ConnectionRefusedError' if wrapped else 'ConnectionError')
     assert 'do-not-log-sensitive-detail' not in caplog.text
 
 

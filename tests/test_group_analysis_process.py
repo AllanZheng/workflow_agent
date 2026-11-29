@@ -123,3 +123,33 @@ def test_installed_service_respects_total_deadline(installed_wheel, tmp_path):
         result = httpx.post(running['url']+'/runs', json=request_payload(), timeout=10, trust_env=False).json()
     assert result['status'] == 'failed'
     assert result['error']['code'] in ('DEADLINE_EXCEEDED', 'FALLBACK_FAILED')
+
+
+def test_acceptance_driver_checks_installed_bytes_and_seals_evidence(running, installed_wheel, tmp_path, monkeypatch):
+    from scripts.group_analysis_acceptance import run_case
+    import scripts.group_analysis_acceptance as driver
+    from tests.test_group_analysis_acceptance import golden_case
+
+    manifest, source, _, _ = golden_case()
+    manifest_path = tmp_path/'manifest.json'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf8')
+    # 只在本协议测试替换外部数据预取；实际 native/MCP/模型进程仍完全贯通。
+    monkeypatch.setattr(driver, 'collect_source', lambda *args: source)
+    output = tmp_path/'acceptance/http-1'
+    report = run_case(config=running['config'], manifest_path=manifest_path, wheel=installed_wheel['wheel'],
+                      output=output, entry='http', expectation='complete', receipts_path=tmp_path,
+                      base_url=running['url'], env=running['env'])
+    assert report['ok'], report
+    assert report['checks']['artifact_fingerprint'] is True
+    assert (output/'mcp.snapshot.log').is_file()
+    assert 'mcp.log' not in report['artifact_sha256']
+
+
+def test_mcp_connection_failure_keeps_specific_network_cause(installed_wheel, tmp_path):
+    from tests.group_analysis_process_helpers import free_port
+
+    with stack(installed_wheel, tmp_path, mcp_url=f'http://127.0.0.1:{free_port()}/mcp/') as running:
+        result = httpx.post(running['url']+'/runs', json=request_payload(), timeout=30, trust_env=False).json()
+        records = [json.loads(line) for line in running['native_log'].read_text(encoding='utf8').splitlines() if line.startswith('{')]
+    assert result['status'] in ('degraded', 'failed')
+    assert any(r.get('event') == 'mcp_discovery_failed' and r['cause_type'] in ('ConnectError', 'ConnectionRefusedError') for r in records), records
