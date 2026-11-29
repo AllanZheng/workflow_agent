@@ -12,7 +12,8 @@ import json
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 # ---------------------------------------------------------------- 状态与错误
 
@@ -105,7 +106,7 @@ class Usage:
     tokens_out: int | None = None
     elapsed_ms: float | None = None
 
-    def merge(self, other: "Usage") -> None:
+    def merge(self, other: Usage) -> None:
         self.model_requests += other.model_requests
         self.model_retries += other.model_retries
         self.mcp_attempts += other.mcp_attempts
@@ -258,19 +259,19 @@ class ToolResultData:
     terminal: RunResult | None = None
 
     @classmethod
-    def success(cls, value: Any) -> "ToolResultData":
+    def success(cls, value: Any) -> ToolResultData:
         return cls(status="success", value=value)
 
     @classmethod
-    def error(cls, message: str, code: str = "MCP_TOOL_ERROR") -> "ToolResultData":
+    def error(cls, message: str, code: str = "MCP_TOOL_ERROR") -> ToolResultData:
         return cls(status="error", message=message, error_code=code)
 
     @classmethod
-    def unknown(cls, message: str) -> "ToolResultData":
+    def unknown(cls, message: str) -> ToolResultData:
         return cls(status="unknown", message=message)
 
     @classmethod
-    def terminal_result(cls, result: RunResult) -> "ToolResultData":
+    def terminal_result(cls, result: RunResult) -> ToolResultData:
         return cls(status="terminal", terminal=result)
 
 
@@ -300,9 +301,9 @@ class WorkflowSpec:
     """
 
     name: str
-    run: Callable[[dict[str, Any], "Any"], Awaitable[RunResult]]
-    preflight: Callable[[dict[str, Any], "Any"], Awaitable[str | None]] | None = None
-    validate: Callable[[RunResult, "Any"], bool] | None = None
+    run: Callable[[dict[str, Any], Any], Awaitable[RunResult]]
+    preflight: Callable[[dict[str, Any], Any], Awaitable[str | None]] | None = None
+    validate: Callable[[RunResult, Any], bool] | None = None
 
 
 # ---------------------------------------------------------------- 澄清机器标记

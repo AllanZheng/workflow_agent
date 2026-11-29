@@ -292,7 +292,7 @@ class _FakeClientSession:
         self.timeout_seconds = timeout_seconds
         self.server.events.append("session-init")
 
-    async def __aenter__(self) -> "_FakeClientSession":
+    async def __aenter__(self) -> _FakeClientSession:
         self.server.events.append("session-enter")
         return self
 

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 from typing import Any
 
 from benchmarks._compat import bootstrap_paths
@@ -161,10 +160,7 @@ async def run_suite(
     bootstrap_paths(with_tau2=True)
     bridge = _bridge()
     from tau2.evaluator.evaluator import EvaluationType
-    from tau2.orchestrator.orchestrator import Orchestrator
-    from tau2.runner.build import build_environment, build_user
     from tau2.runner.helpers import get_tasks
-    from tau2.runner.simulation import run_simulation
 
     suite_cfg = manifest["suites"].get("tau2", {})
     user_cfg = manifest.get("user_simulator_llm", {})

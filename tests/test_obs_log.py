@@ -5,7 +5,7 @@ import logging
 
 httpx = __import__("pytest").importorskip("httpx")
 
-from flowagent.obs_log import (
+from flowagent.obs_log import (  # noqa: E402 - 日志路径在测试装载前准备
     RequestIdMiddleware,
     get_request_id,
     setup_logging,

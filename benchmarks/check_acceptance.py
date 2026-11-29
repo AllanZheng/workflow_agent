@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import glob
-import io
 import json
 import sys
 from pathlib import Path
@@ -23,14 +22,14 @@ def latest(suite: str) -> dict | None:
     if not dirs:
         return None
     summary = Path(dirs[-1]) / "summary.json"
-    return json.loads(io.open(summary, encoding="utf-8").read()) if summary.is_file() else None
+    return json.loads(open(summary, encoding="utf-8").read()) if summary.is_file() else None
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--acceptance", default=str(ROOT / "benchmarks/manifests/acceptance.json"))
     args = parser.parse_args()
-    acceptance = json.loads(io.open(args.acceptance, encoding="utf-8").read())
+    acceptance = json.loads(open(args.acceptance, encoding="utf-8").read())
 
     checks: list[tuple[str, str, bool, str]] = []  # (suite, item, ok, detail)
 

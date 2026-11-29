@@ -24,7 +24,8 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -130,9 +131,9 @@ def build_app(
             "im-tools-mcp 未配置 IM_TOOLS_MCP_TOKEN，所有请求将被放行"
             "——仅限受信内网/开发环境使用",
         )
-    default_factory: ImClientFactory = lambda token: ImClient(
-        settings.base_url, token, timeout_seconds=settings.timeout_seconds
-    )
+    def default_factory(token: str) -> ImClient:
+        """每次请求使用独立的 IM 客户端和身份。"""
+        return ImClient(settings.base_url, token, timeout_seconds=settings.timeout_seconds)
     make_client = im_client_factory or default_factory
 
     # 列出处理器。

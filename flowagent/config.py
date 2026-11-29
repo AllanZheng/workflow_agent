@@ -4,6 +4,12 @@ YAML 工作流引擎配置随 M4 退役；历史配置由旧制品继续绑定�
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # 类型检查不触发客户端运行时装配。
+    from flowagent.clients.mcp import McpServerConfig
+
 from flowagent.errors import ConfigError
 
 # =====================================================================
@@ -96,7 +102,7 @@ def build_budget(profile: dict) -> Budget:
     )
 
 
-def build_mcp_configs(profile: dict) -> list["McpServerConfig"]:
+def build_mcp_configs(profile: dict) -> list[McpServerConfig]:
     """mcp_servers → McpServerConfig 列表（惰性发现：此处不连接）。"""
     from flowagent.clients.mcp import McpServerConfig  # 懒加载：clients 属 M1-2
 

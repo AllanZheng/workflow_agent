@@ -2,7 +2,8 @@
 import json
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any
+from collections.abc import Mapping
 
 from flowagent.core.contracts import ErrorCode, FlowAgentCoreError
 from flowagent.core.stream import close_async_resource

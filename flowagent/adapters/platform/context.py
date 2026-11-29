@@ -16,7 +16,8 @@ import contextvars
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone as dt_timezone
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from flowagent.adapters.platform.capabilities_runtime import (
     AuthorizedModel,
@@ -25,7 +26,7 @@ from flowagent.adapters.platform.capabilities_runtime import (
     PlatformSkills,
     http_skill_loader,
 )
-from flowagent.adapters.platform.protocol import ExecutionRequest, MemoryContextV1
+from flowagent.adapters.platform.protocol import ExecutionRequest
 from flowagent.clients.model import OpenAICompatibleModel
 from flowagent.core.context import Budget, RunContext
 from flowagent.core.contracts import RunInput, strip_clarification_marker
@@ -33,7 +34,7 @@ from flowagent.core.model_context import ContextualModel, ModelRequestContext
 from flowagent.core.input import continuation_clock
 
 # 进程级：当前请求的能力束（由 respond/stream 处理器设置）。
-_CURRENT: contextvars.ContextVar["RequestCapabilities | None"] = contextvars.ContextVar(
+_CURRENT: contextvars.ContextVar[RequestCapabilities | None] = contextvars.ContextVar(
     "flowagent_platform_request", default=None
 )
 

@@ -61,7 +61,7 @@ class ImClient:
 
     # 处理`aenter`相关逻辑。
     # English: Enter the asynchronous context and return its resource.
-    async def __aenter__(self) -> "ImClient":
+    async def __aenter__(self) -> ImClient:
         return self
 
     # 处理`aexit`相关逻辑。

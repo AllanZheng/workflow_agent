@@ -8,7 +8,6 @@
 """
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
@@ -44,7 +43,7 @@ def bootstrap_paths(*, with_tau2: bool = False, with_financebench: bool = False)
 
 def load_manifest(path: str | Path) -> dict[str, Any]:
     """读 manifest 并做最低限度结构校验；凭据字段只接受 *_env 形式或显式明文（本地私有运行）。"""
-    data = json.loads(io.open(path, encoding="utf-8").read())
+    data = json.loads(open(path, encoding="utf-8").read())
     for key in ("engine", "model", "suites"):
         if key not in data:
             raise SystemExit(f"manifest missing required key: {key}")
@@ -64,7 +63,7 @@ def sha256_file(path: str | Path) -> str:
     import hashlib
 
     h = hashlib.sha256()
-    with io.open(path, "rb") as fh:
+    with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 16), b""):
             h.update(chunk)
     return h.hexdigest()

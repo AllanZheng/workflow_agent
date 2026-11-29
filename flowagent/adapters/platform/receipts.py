@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flowagent.core.contracts import RunResult, Status
+from flowagent.core.contracts import RunResult
 
 # 内部码 → 既有外部码/HTTP 状态（保持平台已消费的错误字段）。
 _ERROR_MAP: dict[str, tuple[str, int]] = {

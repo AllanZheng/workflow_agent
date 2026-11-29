@@ -305,7 +305,7 @@ async def test_cfg05_interleaved_platform_executions_isolate_credentials_tools_a
     assert local_result.reply == 'local answer' and local_specs[0]['api_key'] == 'local-profile-secret'
     assert first_returns == ['b', 'a']
     assert len(auth_entered) == 4 and len(observed) == 4 and len(tool_calls) == 2
-    for label, response in zip(('a', 'b'), responses):
+    for label, response in zip(('a', 'b'), responses, strict=False):
         assert response.status_code == 200, response.text
         body = response.json()
         assert body['reply'] == f'answer-{label}' and body['used_context_refs'] == [f'mem-{label}']

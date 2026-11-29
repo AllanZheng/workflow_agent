@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from benchmarks._compat import SAMPLE_AGENT_ROOT, bootstrap_paths

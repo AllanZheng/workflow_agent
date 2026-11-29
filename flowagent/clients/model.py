@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import inspect
 import json
-from typing import Any, AsyncIterator, Mapping
+from typing import Any
+from collections.abc import AsyncIterator, Mapping
 
 from flowagent.core.contracts import ErrorCode, FlowAgentCoreError, Model, ModelEvent
 from flowagent.core.stream import close_async_resource

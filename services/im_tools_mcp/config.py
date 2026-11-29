@@ -33,7 +33,7 @@ class Settings:
     # 处理来自环境变量相关逻辑。
     # English: Build from env.
     @staticmethod
-    def from_env(environ: dict[str, str] | None = None) -> "Settings":
+    def from_env(environ: dict[str, str] | None = None) -> Settings:
         env = os.environ if environ is None else environ
         base_url = env.get("IM_BASE_URL", "").strip().rstrip("/")
         if not base_url or not base_url.startswith(("http://", "https://")):

@@ -14,7 +14,6 @@ from flowagent.config import (
     build_budget,
     build_mcp_configs,
     resolve_model_spec,
-    select_profile,
     workflow_enabled_map,
 )
 from flowagent.core.context import RunContext
@@ -34,7 +33,7 @@ class CompositeTools(Tools):
         self._sessions: list[McpSession] = []
         self._routes: dict[str, McpSession] = {}
 
-    async def __aenter__(self) -> "CompositeTools":
+    async def __aenter__(self) -> CompositeTools:
         # 惰性连接失败的服务跳过（非必需服务离线不阻止执行）。
         for config in self._servers:
             session = McpSession(config)
