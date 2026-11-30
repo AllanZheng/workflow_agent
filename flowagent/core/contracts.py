@@ -58,8 +58,13 @@ class ErrorCode(str, Enum):
 class FlowAgentCoreError(RuntimeError):
     """内核错误：code 稳定，message 面向日志；未知异常不得吞掉堆栈。"""
 
-    def __init__(self, code: ErrorCode | str, message: str, *, cause: BaseException | None = None) -> None:
+    def __init__(
+        self, code: ErrorCode | str, message: str, *, cause: BaseException | None = None,
+        upstream_code: str | None = None, model_event: ModelEvent | None = None,
+    ) -> None:
         self.code = ErrorCode(code)
+        self.upstream_code = upstream_code
+        self.model_event = model_event
         super().__init__(message)
         if cause is not None:
             self.__cause__ = cause
@@ -223,11 +228,18 @@ class ModelEvent:
     tool_calls: list[dict[str, Any]] | None = None
     finish_reason: str | None = None
     usage: dict[str, int] | None = None
+    raw_finish_reason: str | None = None
+    actual_model: str | None = None
 
 
 @runtime_checkable
 class Model(Protocol):
-    """模型能力：stream(messages, tools, limits)；SDK 自动重试在客户端关闭。"""
+    """模型能力：完整请求与流式请求共用消息和预算契约。"""
+
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+        limits: Mapping[str, Any],
+    ) -> ModelEvent: ...
 
     def stream(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],

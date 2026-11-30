@@ -8,10 +8,14 @@
 """
 from __future__ import annotations
 
+from contextlib import aclosing, asynccontextmanager
 import inspect
 import json
 from typing import Any, AsyncIterator, Mapping
 
+import httpx
+
+from flowagent.clients.text_protocols import TextConnection, TextRequest, model_protocol
 from flowagent.core.contracts import ErrorCode, FlowAgentCoreError, Model, ModelEvent
 from flowagent.core.stream import close_async_resource
 
@@ -31,6 +35,62 @@ def _map_openai_error(exc: BaseException) -> FlowAgentCoreError:
             return FlowAgentCoreError(ErrorCode.MODEL_UPSTREAM_ERROR, str(exc), cause=exc)
         return FlowAgentCoreError(ErrorCode.MODEL_UPSTREAM_ERROR, f"http {exc.status_code}", cause=exc)
     return FlowAgentCoreError(ErrorCode.MODEL_UPSTREAM_ERROR, f"{type(exc).__name__}: {exc}", cause=exc)
+
+
+class ManagedTextModel(Model):
+    """同一次托管请求的文本协议和凭据，客户端可注入 HTTP 传输。"""
+
+    def __init__(self, connection: TextConnection, *, client: httpx.AsyncClient | None = None) -> None:
+        self.connection = connection
+        self._client = client
+
+    @asynccontextmanager
+    async def _protocol(self):
+        if self._client is not None:
+            yield model_protocol(self.connection.protocol, self._client)
+        else:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                yield model_protocol(self.connection.protocol, client)
+
+    def _request(self, messages, tools, limits):
+        if tools or not messages or messages[-1].get("role") != "user":
+            raise FlowAgentCoreError(ErrorCode.INVALID_INPUT, "managed chat requires a final user message without tools")
+        system = "\n\n".join(item["content"] for item in messages if item["role"] == "system")
+        history = [item for item in messages[:-1] if item["role"] != "system"]
+        return TextRequest(self.connection, system, history, messages[-1]["content"],
+                           float((limits or {}).get("timeout_ms", 60_000)) / 1000)
+
+    @staticmethod
+    def _terminal(result):
+        event = ModelEvent(kind="completed", text=result.text, usage=result.usage,
+                           finish_reason=result.finish_reason, raw_finish_reason=result.raw_finish_reason,
+                           actual_model=result.actual_model)
+        if result.status == "completed":
+            return event
+        code = {
+            "context_limit_exceeded": ErrorCode.CONTEXT_LIMIT_EXCEEDED,
+            "upstream_timeout": ErrorCode.MODEL_TIMEOUT,
+            "empty_output": ErrorCode.MODEL_INVALID_RESPONSE,
+            "unsupported_finish_reason": ErrorCode.MODEL_INVALID_RESPONSE,
+            "invalid_upstream_response": ErrorCode.MODEL_INVALID_RESPONSE,
+        }.get(result.error_code, ErrorCode.MODEL_UPSTREAM_ERROR)
+        # 仅传递稳定错误码，避免错误正文泄露请求级凭据。
+        raise FlowAgentCoreError(code, result.error_code or "model upstream error",
+                                 upstream_code=result.error_code, model_event=event)
+
+    async def stream(self, messages, tools, limits=None) -> AsyncIterator[ModelEvent]:
+        request = self._request(messages, tools, limits)
+        async with self._protocol() as protocol, aclosing(protocol.stream(request)) as stream:
+            async for event in stream:
+                if event.kind == "delta":
+                    yield ModelEvent(kind="text_delta", text=event.text)
+                else:
+                    yield self._terminal(event.result)
+
+    async def complete(self, messages, tools, limits=None) -> ModelEvent:
+        request = self._request(messages, tools, limits)
+        async with self._protocol() as protocol:
+            return self._terminal(await protocol.complete(request))
 
 
 class OpenAICompatibleModel(Model):
@@ -73,18 +133,13 @@ class OpenAICompatibleModel(Model):
         self._api_key = api_key
         self._client = None
 
-    async def stream(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
-        limits: Mapping[str, Any] | None = None,
-    ) -> AsyncIterator[ModelEvent]:
-        """一次模型请求：增量事件 + completed。空 tools 不下发 tools 字段。"""
+    def _request_options(self, messages, tools, limits, *, streaming):
         limits = dict(limits or {})
         request: dict[str, Any] = {
             "model": self.model_name,
             "messages": messages,
             "temperature": limits.get("temperature", self.temperature),
-            "stream": True,
-            "stream_options": {"include_usage": True},
+            "stream": streaming,
         }
         if tools:
             request["tools"] = tools
@@ -93,6 +148,54 @@ class OpenAICompatibleModel(Model):
                 request[name] = limits[name]
         if self._extra_body:
             request["extra_body"] = self._extra_body
+        if streaming:
+            request["stream_options"] = {"include_usage": True}
+        return request
+
+    def _dispatch(self, request):
+        create = self._ensure_client().chat.completions.create
+        if not callable(create):
+            raise TypeError("model SDK chat.completions.create is not callable")
+        result = create(**request)
+        if not inspect.isawaitable(result) and not callable(getattr(result, "__aiter__", None)):
+            raise TypeError("model SDK create did not return an awaitable or async stream")
+        # 参数绑定成功后记账，网络结果可能仍未知。
+        from flowagent.core.model_context import record_native_request
+        record_native_request()
+        if self._on_request is not None:
+            self._on_request(request)
+        return result
+
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+        limits: Mapping[str, Any] | None = None,
+    ) -> ModelEvent:
+        """普通请求直接取得完整 SDK 响应。"""
+        try:
+            request = self._request_options(messages, tools, limits, streaming=False)
+            response = await self._dispatch(request)
+            choice = response.choices[0]
+            message = choice.message
+            calls = [
+                {"id": call.id, "name": call.function.name, "arguments": call.function.arguments}
+                for call in (getattr(message, "tool_calls", None) or [])
+            ]
+            return ModelEvent(
+                kind="completed", text=message.content, tool_calls=calls,
+                finish_reason=choice.finish_reason, actual_model=getattr(response, "model", None),
+                usage=_extract_usage(getattr(response, "usage", None)),
+            )
+        except FlowAgentCoreError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 沿用 SDK 错误映射
+            raise _map_openai_error(exc) from None
+
+    async def stream(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+        limits: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[ModelEvent]:
+        """一次模型请求：增量事件 + completed。空 tools 不下发 tools 字段。"""
+        request = self._request_options(messages, tools, limits, streaming=True)
 
         text_parts: list[str] = []
         tool_calls: dict[int, dict[str, Any]] = {}
@@ -102,17 +205,7 @@ class OpenAICompatibleModel(Model):
         iterator = None
 
         try:
-            create = self._ensure_client().chat.completions.create
-            if not callable(create):
-                raise TypeError("model SDK chat.completions.create is not callable")
-            created = create(**request)
-            if not inspect.isawaitable(created) and not callable(getattr(created, "__aiter__", None)):
-                raise TypeError("model SDK create did not return an awaitable or async stream")
-            # 已交给 SDK 且参数绑定成功才记账；异步网络尚未被证实成功。
-            from flowagent.core.model_context import record_native_request
-            record_native_request()
-            if self._on_request is not None:
-                self._on_request(request)
+            created = self._dispatch(request)
             stream = await created if inspect.isawaitable(created) else created
             iterator = stream.__aiter__()
             async for chunk in iterator:

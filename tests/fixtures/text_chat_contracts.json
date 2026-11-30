@@ -1,0 +1,408 @@
+{
+  "endpoint": "https://gateway.example/team/v1/",
+  "system": "只给正文",
+  "history": [
+    {
+      "role": "user",
+      "content": "上一问"
+    },
+    {
+      "role": "assistant",
+      "content": "上一答"
+    }
+  ],
+  "message": "这一问",
+  "output_token_limit": 32,
+  "api_key": "fake-contract-key",
+  "cases": [
+    {
+      "protocol": "openai_chat",
+      "model": "gateway:test",
+      "auth_mode": "none",
+      "protocol_options": {
+        "output_token_field": "max_tokens"
+      },
+      "path": "/team/v1/chat/completions",
+      "headers": {},
+      "body": {
+        "model": "gateway:test",
+        "messages": [
+          {
+            "role": "system",
+            "content": "只给正文"
+          },
+          {
+            "role": "user",
+            "content": "上一问"
+          },
+          {
+            "role": "assistant",
+            "content": "上一答"
+          },
+          {
+            "role": "user",
+            "content": "这一问"
+          }
+        ],
+        "max_tokens": 32
+      },
+      "response": {
+        "model": "openai-reported",
+        "choices": [
+          {
+            "message": {
+              "content": "甲乙",
+              "reasoning_content": "隐"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 8,
+          "completion_tokens": 2
+        }
+      },
+      "frames": [
+        {
+          "model": "openai-reported",
+          "choices": [
+            {
+              "delta": {
+                "role": "assistant"
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {
+                "content": "甲"
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {
+                "reasoning_content": "隐",
+                "content": "乙"
+              },
+              "finish_reason": null
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 8,
+            "completion_tokens": 2
+          }
+        },
+        "[DONE]"
+      ],
+      "finish": "stop",
+      "limit": "length",
+      "actual_model": "openai-reported",
+      "usage": {
+        "input_tokens": 8,
+        "output_tokens": 2
+      },
+      "context_error": {
+        "error": {
+          "code": "context_length_exceeded",
+          "message": "too many tokens"
+        }
+      }
+    },
+    {
+      "protocol": "claude_messages",
+      "model": "claude-test",
+      "auth_mode": "api_key",
+      "protocol_options": {},
+      "path": "/team/v1/messages",
+      "headers": {
+        "x-api-key": "fake-contract-key",
+        "anthropic-version": "2023-06-01"
+      },
+      "body": {
+        "model": "claude-test",
+        "system": "只给正文",
+        "messages": [
+          {
+            "role": "user",
+            "content": "上一问"
+          },
+          {
+            "role": "assistant",
+            "content": "上一答"
+          },
+          {
+            "role": "user",
+            "content": "这一问"
+          }
+        ],
+        "max_tokens": 32
+      },
+      "response": {
+        "model": "claude-reported",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "隐"
+          },
+          {
+            "type": "text",
+            "text": "甲"
+          },
+          {
+            "type": "text",
+            "text": "乙"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 8,
+          "output_tokens": 2
+        }
+      },
+      "frames": [
+        {
+          "type": "message_start",
+          "message": {
+            "model": "claude-reported",
+            "usage": {
+              "input_tokens": 8,
+              "output_tokens": 0
+            }
+          }
+        },
+        {
+          "type": "content_block_start",
+          "index": 0,
+          "content_block": {
+            "type": "text",
+            "text": ""
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "甲"
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "thinking_delta",
+            "thinking": "隐"
+          }
+        },
+        {
+          "type": "content_block_delta",
+          "index": 0,
+          "delta": {
+            "type": "text_delta",
+            "text": "乙"
+          }
+        },
+        {
+          "type": "message_delta",
+          "delta": {
+            "stop_reason": "end_turn"
+          },
+          "usage": {
+            "output_tokens": 2
+          }
+        },
+        {
+          "type": "message_stop"
+        }
+      ],
+      "finish": "end_turn",
+      "limit": "max_tokens",
+      "actual_model": "claude-reported",
+      "usage": {
+        "input_tokens": 8,
+        "output_tokens": 2
+      },
+      "context_error": {
+        "type": "error",
+        "error": {
+          "type": "invalid_request_error",
+          "message": "prompt is too long: 300 tokens > 200 maximum"
+        }
+      },
+      "stream_error": {
+        "type": "error",
+        "error": {
+          "type": "overloaded_error",
+          "message": "secret fake-contract-key"
+        }
+      }
+    },
+    {
+      "protocol": "gemini",
+      "model": "models/gemini-test",
+      "auth_mode": "api_key",
+      "protocol_options": {},
+      "path": "/team/v1/models/gemini-test:generateContent",
+      "stream_path": "/team/v1/models/gemini-test:streamGenerateContent?alt=sse",
+      "headers": {
+        "x-goog-api-key": "fake-contract-key"
+      },
+      "body": {
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "只给正文"
+            }
+          ]
+        },
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "上一问"
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              {
+                "text": "上一答"
+              }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "这一问"
+              }
+            ]
+          }
+        ],
+        "generationConfig": {
+          "maxOutputTokens": 32
+        }
+      },
+      "response": {
+        "modelVersion": "gemini-reported",
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "隐",
+                  "thought": true
+                },
+                {
+                  "text": "甲"
+                },
+                {
+                  "text": "乙"
+                }
+              ]
+            },
+            "finishReason": "STOP"
+          },
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "其他候选"
+                }
+              ]
+            }
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 8,
+          "candidatesTokenCount": 2
+        }
+      },
+      "frames": [
+        {
+          "modelVersion": "gemini-reported",
+          "candidates": [
+            {
+              "index": 0,
+              "content": {
+                "parts": [
+                  {
+                    "text": "隐",
+                    "thought": true
+                  },
+                  {
+                    "text": "甲"
+                  }
+                ]
+              }
+            },
+            {
+              "index": 1,
+              "content": {
+                "parts": [
+                  {
+                    "text": "其他候选"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "candidates": [
+            {
+              "index": 0,
+              "content": {
+                "parts": [
+                  {
+                    "text": "乙"
+                  }
+                ]
+              },
+              "finishReason": "STOP"
+            }
+          ]
+        },
+        {
+          "usageMetadata": {
+            "promptTokenCount": 8,
+            "candidatesTokenCount": 2
+          }
+        }
+      ],
+      "finish": "STOP",
+      "limit": "MAX_TOKENS",
+      "actual_model": "gemini-reported",
+      "usage": {
+        "input_tokens": 8,
+        "output_tokens": 2
+      },
+      "context_error": {
+        "error": {
+          "status": "INVALID_ARGUMENT",
+          "message": "The input token count (300) exceeds the maximum number of tokens allowed (200)."
+        }
+      }
+    }
+  ]
+}

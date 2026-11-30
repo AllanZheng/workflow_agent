@@ -411,6 +411,16 @@ class AuthorizedModel(Model):
         self._model_version_id = model_version_id
         self._generation = generation
 
+    async def complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+        limits: Mapping[str, Any],
+    ) -> ModelEvent:
+        # 普通请求复用流式入口的预授权，权限绑定在本次执行。
+        await self._authorizer.authorize(
+            execution_id=self._execution_id, model_version_id=self._model_version_id, generation=self._generation,
+        )
+        return await self._inner.complete(messages, tools, limits)
+
     async def stream(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
         limits: Mapping[str, Any],

@@ -215,6 +215,31 @@ class RunContext:
         self.original_question: str = ""
         self.reference_time: str = ""
 
+    def _record_model_tokens(self, event):
+        for target, source in (("tokens_in", "input_tokens"), ("tokens_out", "output_tokens")):
+            value = (event.usage or {}).get(source)
+            if value is not None:
+                setattr(self.usage, target, (getattr(self.usage, target) or 0) + value)
+
+    async def complete_model(self, messages, tools, limits):
+        from flowagent.core.model_context import native_request_usage
+
+        native = getattr(self.model, "records_actual_requests", False)
+        async def dispatch():
+            self.check_cancel()
+            if not native and self.model_request_evidence is None:
+                self.usage.model_requests += 1
+            return await self.model.complete(messages, tools, limits)
+
+        token = native_request_usage.set(self.usage) if native and self.model_request_evidence is None else None
+        try:
+            event = await await_capability(self, dispatch())
+        finally:
+            if token is not None:
+                native_request_usage.reset(token)
+        self._record_model_tokens(event)
+        return event
+
     async def stream_model(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
                            limits: Any, *, fallback: bool = False):
         from flowagent.core.model_context import native_request_usage
@@ -247,12 +272,8 @@ class RunContext:
                 finally:
                     if token is not None:
                         native_request_usage.reset(token)
-                if event.kind == "completed" and event.usage:
-                    # 输入和输出分别累加，单侧缺失时保留未知状态。
-                    for key, source in (("tokens_in", "input_tokens"), ("tokens_out", "output_tokens")):
-                        value = event.usage.get(source)
-                        if value is not None:
-                            setattr(self.usage, key, (getattr(self.usage, key) or 0) + value)
+                if event.kind == "completed":
+                    self._record_model_tokens(event)
                 yield event
         finally:
             # 外层提前关闭时仍尝试回收，但不可让顽固的 aclose 绕过截止时间。
