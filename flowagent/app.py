@@ -9,15 +9,16 @@ from __future__ import annotations
 from typing import Any
 
 from flowagent.clients.mcp import McpServerConfig, McpSession
-from flowagent.clients.model import OpenAICompatibleModel
+from flowagent.clients.model import ManagedTextModel, OpenAICompatibleModel
 from flowagent.config import (
     build_budget,
     build_mcp_configs,
+    request_model_source,
     resolve_model_spec,
     select_profile,
     workflow_enabled_map,
 )
-from flowagent.core.context import RunContext
+from flowagent.core.context import Budget, ManagedChat, RunContext
 from flowagent.core.runner import Runner, RuntimePolicy
 from flowagent.core.contracts import ToolCallSpec, ToolResultData, Tools
 from flowagent.workflows.chat import build_chat_workflow
@@ -77,6 +78,12 @@ def build_runner(
     chat 的终端业务工具只在对应工作流注册且启用、且取数工具可见时注入
     （不可用流程不作为同名终端工具暴露，防递归绕回）。
     """
+    if request_model_source(profile):
+        def missing_context():
+            raise ValueError("managed chat must supply a request context")
+
+        return Runner(workflows={"chat": build_chat_workflow()}, context_factory=missing_context,
+                      fallback_owner="caller")
     model_spec = resolve_model_spec(profile)
     mcp_configs = build_mcp_configs(profile)
     policy = RuntimePolicy(
@@ -122,6 +129,14 @@ def build_runner(
         workflows=workflows, context_factory=context_factory,
         fallback_owner=fallback_owner, policy=policy,
     )
+
+
+def build_managed_context(connection, *, system, streaming, remaining_ms) -> RunContext:
+    # 托管模式仅有一次模型调用，整段时限给主阶段，恢复由平台负责。
+    budget = Budget(model_total=1, mcp_total=0, deadline_ms=remaining_ms,
+                    main_deadline_ms=remaining_ms, fallback_timeout_ms=0, reserve_fallback=False)
+    return RunContext(model=ManagedTextModel(connection), budget=budget,
+                      managed_chat=ManagedChat(system=system, streaming=streaming))
 
 
 def _chat_terminal_tools(

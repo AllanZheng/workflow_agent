@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flowagent.core.agent import AgentOutcome, LocalTool, ToolRegistry, run_agent
+from flowagent.core.agent import AgentOutcome, LocalTool, ToolRegistry, _consume_stream, run_agent
 from flowagent.core.contracts import ErrorCode, FlowAgentCoreError, RunResult, Status, WorkflowSpec
 
 DEFAULT_CHAT_SYSTEM_PROMPT = (
@@ -34,6 +34,8 @@ def build_chat_workflow(
         if not message.strip():
             raise FlowAgentCoreError(ErrorCode.INVALID_INPUT, "chat requires message")
         history = [dict(item) for item in inputs.get("history") or []]
+        if ctx.managed_chat is not None:
+            return await _managed_text(ctx, message, history)
         # 请求级事实（analysis_target/continuation 等）供终端业务工具读取；
         # 不含凭据；模型参数不决定控制值。
         ctx.diagnostics["_inputs"] = {
@@ -49,6 +51,24 @@ def build_chat_workflow(
         return _outcome_result(outcome)
 
     return WorkflowSpec(name="chat", run=run, preflight=preflight)
+
+
+async def _managed_text(ctx, message, history):
+    options = ctx.managed_chat
+    messages = [{"role": "system", "content": options.system or DEFAULT_CHAT_SYSTEM_PROMPT},
+                *history, {"role": "user", "content": message}]
+    # 由上游判定输入超限；本地不以旧字节预算触发压缩。
+    await ctx.budget.reserve_model()
+    limits = {"timeout_ms": ctx.budget.remaining_main_ms()}
+    result = (await _consume_stream(ctx, messages, [], limits) if options.streaming
+              else await ctx.complete_model(messages, [], limits))
+    return RunResult(
+        run_id="", status=Status.COMPLETED, reply=result.text,
+        managed_text={
+            "finish_reason": result.finish_reason, "raw_finish_reason": result.raw_finish_reason,
+            "actual_model": result.actual_model, "truncated": result.finish_reason == "output_limit",
+        },
+    )
 
 
 def _outcome_result(outcome: AgentOutcome) -> RunResult:

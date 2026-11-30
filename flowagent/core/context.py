@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import inspect
 import logging
 import time as _time
@@ -94,6 +95,7 @@ class Budget:
         main_deadline_ms: float,
         fallback_timeout_ms: float,
         context_bytes: int = ContextBytes,
+        reserve_fallback: bool = True,
         autonomous_model_total: int = 12,
         autonomous_tool_total: int = 16,
         clock: Callable[[], float] = _time.monotonic,
@@ -102,6 +104,7 @@ class Budget:
         self._clock = clock
         self._started = clock()
         self.model_total = model_total
+        self._reserve_fallback = int(reserve_fallback)
         self.mcp_total = mcp_total
         # 自主路径独立上限含一次兜底，仍不得突破全局与默认硬上限。
         self.autonomous_model_total = max(0, min(autonomous_model_total, 12))
@@ -139,8 +142,8 @@ class Budget:
     def _model_cap(self) -> int:
         """当前路径的主阶段模型上限（兜底 1 次已在总额度中预留）。"""
         if self._path == "autonomous":
-            return max(0, min(self.model_total - 1, self.autonomous_model_total - 1))
-        return max(0, min(self.model_total - 1, 23))
+            return max(0, min(self.model_total - self._reserve_fallback, self.autonomous_model_total - self._reserve_fallback))
+        return max(0, min(self.model_total - self._reserve_fallback, 24 - self._reserve_fallback))
 
     def _mcp_cap(self) -> int:
         # 平台硬额度始终约束路径上限，包括显式的零额度。
@@ -178,6 +181,12 @@ class Budget:
         return len(data) <= self.context_bytes
 
 
+@dataclass(frozen=True)
+class ManagedChat:
+    system: str
+    streaming: bool
+
+
 class RunContext:
     """一次执行的运行时上下文：能力、预算、事件、取消、证据与活动任务登记。"""
 
@@ -188,6 +197,7 @@ class RunContext:
         tools: Tools | None = None,
         skills: Skills | None = None,
         budget: Budget,
+        managed_chat: ManagedChat | None = None,
         run_id: str | None = None,
         emit: Callable[[RunEvent], None] | None = None,
         clock: Callable[[], float] = _time.monotonic,
@@ -198,6 +208,7 @@ class RunContext:
         self.tools = tools
         self.skills = skills
         self.budget = budget
+        self.managed_chat = managed_chat
         self.usage = Usage()
         # 平台模型在 SDK 发起时记账；其他模型在原生流入口记账。
         self.model_request_evidence: Any = None

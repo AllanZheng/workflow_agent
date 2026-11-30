@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "default_profile": "managed-text",
+  "profiles": {
+    "managed-text": {
+      "model_source": "request",
+      "max_active_runs": 8
+    }
+  }
+}

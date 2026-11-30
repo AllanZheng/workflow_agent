@@ -161,6 +161,8 @@ class RunResult:
     recovery: dict[str, Any] = field(default_factory=dict)
     clarification: Clarification | None = None
 
+    managed_text: dict[str, Any] | None = None
+
     def to_public_dict(self) -> dict[str, Any]:
         """对外序列化：error 拆 code/message，usage 平铺；不包含内部字段。"""
         return {
@@ -179,7 +181,9 @@ class RunResult:
                 "elapsed_ms": self.usage.elapsed_ms,
             },
             "error": None if self.error is None else {
-                "code": self.error.code.value, "message": str(self.error)},
+                "code": self.error.code.value, "message": str(self.error),
+                **({"upstream_code": self.error.upstream_code or self.error.code.value.lower()} if self.managed_text is not None else {}),
+            },
             "execution_path": self.execution_path,
             "recovery": {k: v for k, v in self.recovery.items()
                          if not k.startswith("_")},
@@ -190,6 +194,7 @@ class RunResult:
                 "hints": self.clarification.hints,
                 "continuation": self.clarification.continuation,
             },
+            **(self.managed_text or {}),
         }
 
 

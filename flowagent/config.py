@@ -50,6 +50,13 @@ def select_profile(config: dict, name: str | None) -> dict:
     return profiles.get(chosen) if chosen else {}
 
 
+def request_model_source(profile: dict) -> bool:
+    kind = profile.get("model_source", "profile")
+    if kind not in ("profile", "request"):
+        raise ConfigError("invalid profile model_source")
+    return kind == "request"
+
+
 def resolve_model_spec(profile: dict) -> dict:
     """profile.model 的 env 解析：base_url/api_key/模型名/参数。
 

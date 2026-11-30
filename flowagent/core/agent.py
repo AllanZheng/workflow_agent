@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from contextlib import aclosing
 import json
 import logging
 from dataclasses import dataclass, field
@@ -378,13 +379,19 @@ async def _consume_stream(
     from flowagent.core.context import aiter_with_deadline
 
     completed = None
+    managed = ctx.managed_chat if hasattr(ctx, "managed_chat") else None
+    remaining = ctx.budget.remaining_main_ms()
     stream = aiter_with_deadline(
         ctx.stream_model(messages, schemas, limits or {}),
-        max(1_000.0, ctx.budget.remaining_main_ms()),
+        remaining if managed else max(1_000.0, remaining),
     )
-    async for event in stream:
-        if event.kind == "completed":
-            completed = event
+    async with aclosing(stream):
+        async for event in stream:
+            if event.kind == "completed":
+                completed = event
+            elif managed and event.kind == "text_delta" and event.text:
+                # 实时正文沿用 Runner 的有界队列与取消检查。
+                await await_capability(ctx, ctx.emit_async(EventKind.TEXT_DELTA, {"text": event.text}))
     if completed is None:
         raise FlowAgentCoreError(ErrorCode.MODEL_INVALID_RESPONSE, "stream ended without completed")
     return completed

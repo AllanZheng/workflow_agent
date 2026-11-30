@@ -73,11 +73,11 @@ class Runner:
         self._active_lock = asyncio.Lock()
 
     # ---- 对外接口 ----
-    async def run(self, request: RunInput) -> RunResult:
+    async def run(self, request: RunInput, *, context: RunContext | None = None) -> RunResult:
         """消费 execute 取得最终结果（不订阅事件）。"""
-        return await self.execute(request)
+        return await self.execute(request, context=context)
 
-    async def stream(self, request: RunInput) -> AsyncIterator[RunEvent]:
+    async def stream(self, request: RunInput, *, context: RunContext | None = None) -> AsyncIterator[RunEvent]:
         """转发同次执行事件；唯一 run.finished 携带完整 RunResult。
 
         有界队列中只有进度事件可丢弃；最终正文和终态等待消费者接收。
@@ -95,7 +95,7 @@ class Runner:
             result = event.data.get("_result")
             failed = event.kind is EventKind.RUN_FINISHED and result is not None and result.status in (
                 Status.FAILED, Status.CANCELLED)
-            if failed:
+            if failed and (context is None or context.cancelled or queue.full()):
                 # 不再需要的未交付正文和进度必须让位给错误终态，停读时也能释放执行号。
                 while not queue.empty():
                     queue.get_nowait()
@@ -112,7 +112,7 @@ class Runner:
             if current is not None and success and event.kind is EventKind.RUN_FINISHED:
                 current._terminal_committed = True
 
-        task = asyncio.create_task(self._execute_and_signal(queue, sink, sink_async, request))
+        task = asyncio.create_task(self._execute_and_signal(queue, sink, sink_async, request, context))
         stream_ctx: RunContext | None = None
         try:
             while True:
@@ -142,11 +142,11 @@ class Runner:
 
     async def _execute_and_signal(
         self, queue: asyncio.Queue, sink: Callable[[RunEvent], None],
-        sink_async: Callable[[RunEvent], Any], request: RunInput
+        sink_async: Callable[[RunEvent], Any], request: RunInput, context: RunContext | None
     ) -> RunResult:
         """执行并入队结束哨兵：消费者在无 run.finished 的路径（异常/取消）也能终止。"""
         try:
-            return await self.execute(request, emit=sink, emit_async=sink_async)
+            return await self.execute(request, emit=sink, emit_async=sink_async, context=context)
         except BaseException:
             # 正常路径已有终态，不能为哨兵挤掉已提交的正文。
             for _attempt in range(2):
@@ -172,9 +172,10 @@ class Runner:
     async def execute(
         self, request: RunInput, *, emit: Callable[[RunEvent], None] | None = None,
         emit_async: Callable[[RunEvent], Any] | None = None,
+        context: RunContext | None = None,
     ) -> RunResult:
         request = normalize_input(request)
-        ctx = self.context_factory()
+        ctx = self.context_factory() if context is None else context
         ctx._emit_sink = emit or (lambda event: None)
         ctx._async_emit_sink = emit_async
         # 关联调用方请求号（仅诊断，不进入模型上下文）。
@@ -231,9 +232,12 @@ class Runner:
         try:
             assert result is not None
             result.usage = ctx.usage
+            if ctx.managed_chat is not None:
+                result.managed_text = {**(result.managed_text or {}), "correlation_id": request.correlation_id}
             # 已验证正文在背压期间仍占用执行号，并持续竞争取消与总时限。
             try:
-                for start in range(0, len(result.reply), 2048):
+                # 托管流已经从上游逐段发布，终态只发送一次。
+                for start in range(0, len(result.reply) if ctx.managed_chat is None else 0, 2048):
                     await self._emit_until_stopped(ctx, EventKind.TEXT_DELTA,
                                                    {"text": result.reply[start:start + 2048]})
                 ctx.check_cancel()
@@ -427,6 +431,18 @@ class Runner:
                     ErrorCode.CANCELLED_BY_USER,
                     f"cancelled (primary: {error.code.value})"),
                 execution_path="direct_llm", recovery=recovery,
+            )
+        if ctx.managed_chat is not None:
+            event = error.model_event
+            recovery["final_source"] = "caller"
+            return RunResult(
+                run_id=ctx.run_id, status=Status.FAILED, error=error, execution_path="workflow",
+                recovery=recovery, managed_text={
+                    "finish_reason": event.finish_reason if event else None,
+                    "raw_finish_reason": event.raw_finish_reason if event else None,
+                    "actual_model": event.actual_model if event else None,
+                    "truncated": False,
+                },
             )
         if ctx.budget.fallback_window_ms() <= 0:
             recovery["final_source"] = "error"
