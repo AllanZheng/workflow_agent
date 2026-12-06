@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import traceback
 import uuid
 import zipfile
 from urllib.error import HTTPError
@@ -75,12 +76,27 @@ def receipt_files(path: Path) -> list[Path]:
     return [p for p in sorted(path.glob('*.log')) if not p.name.endswith('.snapshot.log')] if path.is_dir() else [path]
 
 
-def read_receipts(path: Path, *, offsets: dict[Path, int] | None = None) -> list[dict]:
-    receipts = []
+def _receipt_log_bytes(path: Path, offsets: dict[Path, int] | None, *,
+                       errors: dict[Path, OSError] | None = None) -> dict[Path, bytes]:
+    # 截取本轮字节，派生回执和封存快照都使用这份数据。
+    logs = {}
     for file in receipt_files(path):
-        data = file.read_bytes()
+        try:
+            data = file.read_bytes()
+        except OSError as error:
+            if errors is None:
+                raise
+            errors[file] = error
+            continue
         start = (offsets or {}).get(file, 0)
-        for line in data[start if start <= len(data) else 0:].decode('utf8', errors='replace').splitlines():
+        logs[file] = data[start if start <= len(data) else 0:]
+    return logs
+
+
+def _parse_receipts(logs: dict[Path, bytes]) -> list[dict]:
+    receipts = []
+    for data in logs.values():
+        for line in data.decode('utf8', errors='replace').splitlines():
             try:
                 row = json.loads(line[line.index('{'):])
                 if row.get('event') in ('group_analysis_input', 'group_analysis_error', 'mcp_discovery_failed'):
@@ -88,6 +104,10 @@ def read_receipts(path: Path, *, offsets: dict[Path, int] | None = None) -> list
             except (ValueError, TypeError, AttributeError):
                 continue
     return receipts
+
+
+def read_receipts(path: Path, *, offsets: dict[Path, int] | None = None) -> list[dict]:
+    return _parse_receipts(_receipt_log_bytes(path, offsets))
 
 
 def wheel_fingerprint(wheel: Path) -> str:
@@ -171,6 +191,8 @@ def _run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, e
               'expected_cause': expected_cause,
               'source_sha256': digest(source), 'started_at': started, 'executed': True, 'skipped': False,
               'provenance': 'live-business', 'ok': False, 'checks': {}}
+    receipt_logs = None
+    receipt_log_errors: dict[Path, OSError] = {}
     try:
         expected_fingerprint = wheel_fingerprint(wheel)
         if entry == 'cli':
@@ -222,7 +244,8 @@ def _run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, e
             else:
                 result = json.loads(text)
         write_json(output/'result.json', result)
-        receipts = read_receipts(receipts_path, offsets=receipt_offsets)
+        receipt_logs = _receipt_log_bytes(receipts_path, receipt_offsets, errors=receipt_log_errors)
+        receipts = _parse_receipts(receipt_logs)
         (output/'receipts.jsonl').write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in receipts)+'\n', encoding='utf8')
         source_after = collect_source(effective, env['IM_BASE_URL'], env['IM_TOOLS_MCP_TOKEN'])
         write_json(output/'source_after.json', source_after)
@@ -238,14 +261,25 @@ def _run_case(*, config: Path, manifest_path: Path, wheel: Path, output: Path, e
         report['checks']['execution'] = False
         print(report['error'], file=sys.stderr)
     report['finished_at'] = datetime.now(timezone.utc).isoformat()
-    # 服务退出还会写日志；封存快照后再绑定哈希，避免关闭日志使已核对证据失效。
-    raw_logs = list(receipts_path.glob('*.log')) if receipts_path.is_dir() else []
-    for raw in raw_logs:
-        if not raw.name.endswith('.snapshot.log'):
-            (output/(raw.stem+'.snapshot.log')).write_bytes(raw.read_bytes())
-    report['artifact_sha256'] = {p.name: file_digest(p) for p in output.iterdir() if p.is_file()
-                                and p.name != 'report.json' and (p.suffix in ('.json', '.jsonl') or p.name.endswith('.snapshot.log'))}
-    report['artifact_paths'] = [p.name for p in output.iterdir() if p.is_file()]
+    # 发生错误时也封存已有日志；成功时直接保存已解析的字节，避免服务继续写入改变证据。
+    if receipt_logs is None:
+        receipt_logs = _receipt_log_bytes(receipts_path, receipt_offsets, errors=receipt_log_errors)
+    if receipt_log_errors:
+        # 单个日志不可读时保留其他证据和本轮执行状态，同时明确拒绝验收。
+        report['ok'] = False
+        report['checks']['receipt_logs_read'] = False
+        report['receipt_log_errors'] = {p.name: f'{type(error).__name__}: {error}' for p, error in receipt_log_errors.items()}
+        for error in receipt_log_errors.values():
+            traceback.print_exception(error)
+    snapshots = set()
+    for raw, data in receipt_logs.items():
+        snapshot = output/(raw.stem+'.snapshot.log')
+        snapshot.write_bytes(data)
+        snapshots.add(snapshot)
+    artifacts = [p for p in output.iterdir() if p.is_file() and (not p.name.endswith('.snapshot.log') or p in snapshots)]
+    report['artifact_sha256'] = {p.name: file_digest(p) for p in artifacts
+                                if p.name != 'report.json' and (p.suffix in ('.json', '.jsonl') or p in snapshots)}
+    report['artifact_paths'] = [p.name for p in artifacts]
     write_json(output/'report.json', report)
     return report
 

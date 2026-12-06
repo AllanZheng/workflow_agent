@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from zipfile import ZipFile
 
 import pytest
 
@@ -55,6 +56,63 @@ def test_real_result_is_independently_recomputable(acceptance, golden):
     manifest, source, result, receipts = golden
     report = acceptance.verify_result(result, source, manifest, 'complete', receipts=receipts)
     assert report['ok'] and report['checks'] and all(report['checks'].values())
+
+
+@pytest.mark.parametrize('receipt_mode', ['file', 'directory', 'unreadable'])
+def test_case_seals_only_the_current_raw_receipts(acceptance, golden, tmp_path, monkeypatch, receipt_mode):
+    from io import BytesIO
+
+    manifest, source, result, receipts = golden
+    manifest_path = tmp_path/'manifest.json'
+    manifest_path.write_text(json.dumps(manifest), encoding='utf8')
+    config = tmp_path/'native.json'
+    config.write_text('{}', encoding='utf8')
+    wheel = tmp_path/'flowagent.whl'
+    with ZipFile(wheel, 'w') as archive:
+        archive.writestr('flowagent/__init__.py', '')
+    log_dir = tmp_path/'logs'
+    log_dir.mkdir()
+    log = log_dir/('mcp.log' if receipt_mode == 'directory' else 'case.jsonl')
+    receipt_line = json.dumps(receipts[0], ensure_ascii=False).encode('utf8') + b'\n'
+    log.write_bytes(receipt_line)  # 上一轮的同一条回执不能混进本轮证据。
+    raw = b'INFO current invocation\r\n' + receipt_line
+
+    class Response(BytesIO):
+        status = 200
+
+    def receive(_request, *, timeout):
+        with log.open('ab') as handle:
+            handle.write(raw)
+        return Response(json.dumps(result).encode('utf8'))
+
+    monkeypatch.setattr(acceptance, 'urlopen', receive)
+    monkeypatch.setattr(acceptance, 'collect_source', lambda *_: source)
+    monkeypatch.setattr(acceptance, 'fetch_json', lambda _url: {'package_fingerprint': acceptance.wheel_fingerprint(wheel)})
+    if receipt_mode == 'unreadable':
+        read_bytes = Path.read_bytes
+
+        def deny_log(path):
+            if path == log:
+                raise PermissionError('receipt file cannot be read')
+            return read_bytes(path)
+
+        monkeypatch.setattr(Path, 'read_bytes', deny_log)
+    output = tmp_path/'run/http-1'
+    report = acceptance.run_case(config=config, manifest_path=manifest_path, wheel=wheel, output=output,
+                                 entry='http', expectation='complete', base_url='http://native.invalid',
+                                 receipts_path=log_dir if receipt_mode == 'directory' else log,
+                                 env={'IM_BASE_URL': 'http://im.invalid', 'IM_TOOLS_MCP_TOKEN': 'test-token'})
+
+    if receipt_mode == 'unreadable':
+        assert report['executed'] and not report['ok']
+        assert report['receipt_log_errors'] == {'case.jsonl': 'PermissionError: receipt file cannot be read'}
+        assert 'result.json' in report['artifact_sha256']
+        return
+
+    assert report['ok']
+    snapshot, = output.glob('*.snapshot.log')
+    assert snapshot.read_bytes() == raw
+    assert report['artifact_sha256'][snapshot.name] == hashlib.sha256(raw).hexdigest()
 
 
 @pytest.mark.parametrize('failure', ['degraded', 'needs_input', 'partial', 'wrong_count', 'wrong_ratio',
