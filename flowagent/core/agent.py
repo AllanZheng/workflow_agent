@@ -16,7 +16,8 @@ from contextlib import aclosing
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 from flowagent.core.context import BudgetExceeded, await_capability, await_remote_tool
 from flowagent.core.contracts import (
@@ -360,7 +361,7 @@ async def _execute_remote(
     return await await_remote_tool(ctx, lambda: registry.remote.call(name, arguments))
 
 
-def _remote_name_of(registry: "ToolRegistry", name: str) -> str:
+def _remote_name_of(registry: ToolRegistry, name: str) -> str:
     """解析工具别名对应的远端名（证据/知识状态判定用；无解析器时原样返回）。"""
     resolver = getattr(registry.remote, "remote_name", None)
     if callable(resolver):

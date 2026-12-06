@@ -80,7 +80,7 @@ class McpSession(Tools):
         self._catalog: dict[str, dict[str, Any]] = {}  # 规范名 -> 原始描述
 
     # ---- 生命周期 ----
-    async def __aenter__(self) -> "McpSession":
+    async def __aenter__(self) -> McpSession:
         await self.open()
         return self
 

@@ -11,7 +11,8 @@ from __future__ import annotations
 from contextlib import aclosing, asynccontextmanager
 import inspect
 import json
-from typing import Any, AsyncIterator, Mapping
+from typing import Any
+from collections.abc import AsyncIterator, Mapping
 
 import httpx
 

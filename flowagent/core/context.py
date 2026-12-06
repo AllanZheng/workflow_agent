@@ -15,7 +15,8 @@ import inspect
 import logging
 import time as _time
 import uuid
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from flowagent.core.contracts import (
     EventKind,
@@ -528,7 +529,7 @@ async def aiter_with_deadline(iterator: Any, deadline_ms: float, *, code: str = 
     """
     import asyncio
 
-    from flowagent.core.contracts import ErrorCode, FlowAgentCoreError
+    from flowagent.core.contracts import FlowAgentCoreError
     from flowagent.core.stream import close_async_resource
 
     loop = asyncio.get_running_loop()

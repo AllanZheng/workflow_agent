@@ -162,13 +162,16 @@ async def test_hung_model_iterator_close_is_bounded():
         def __init__(self): self.sent = False
         def __aiter__(self): return self
         async def __anext__(self):
-            if self.sent: raise StopAsyncIteration
+            if self.sent:
+                raise StopAsyncIteration
             self.sent = True
             return ModelEvent(kind='completed', text='done', finish_reason='stop')
         async def aclose(self):
             entered.set()
-            try: await release.wait()
-            except asyncio.CancelledError: await release.wait()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await release.wait()
     class Model:
         def stream(self, *args): return Iterator()
     budget = Budget(model_total=24, mcp_total=32, deadline_ms=120, main_deadline_ms=120,

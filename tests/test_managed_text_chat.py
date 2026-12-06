@@ -67,7 +67,8 @@ async def sse(response):
             yield json.loads(line[6:])
 
 
-@pytest.mark.parametrize(("case", "prefix"), list(zip(CASES, (2, 3, 1))), ids=["openai", "claude", "gemini"])
+# 每种协议都必须指定首段停止位置，防止新增用例被静默截断。
+@pytest.mark.parametrize(("case", "prefix"), list(zip(CASES, (2, 3, 1), strict=True)), ids=["openai", "claude", "gemini"])
 def test_first_delta_arrives_while_upstream_is_paused(case, prefix):
     async def scenario():
         release_tail = asyncio.Event()

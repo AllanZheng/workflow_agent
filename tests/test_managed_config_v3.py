@@ -5,7 +5,6 @@
 """
 import hashlib
 import json
-import uuid
 
 def _digest(snapshot):
     content = {key: value for key, value in snapshot.items() if key != "config_digest"}

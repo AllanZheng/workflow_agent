@@ -1,7 +1,7 @@
 """文本模型协议的输入、终态和 SSE 基础设施。"""
 
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import AsyncIterator
 from urllib.parse import quote
 import json
 import logging

@@ -20,9 +20,9 @@ import json
 import sys
 import time
 from types import SimpleNamespace
-from typing import Any, Awaitable, Callable
+from typing import Any
 
-from benchmarks._compat import SAMPLE_AGENT_ROOT, bootstrap_paths, resolve_secret
+from benchmarks._compat import bootstrap_paths, resolve_secret
 
 bootstrap_paths()  # flowagent 源码注入（幂等）
 
@@ -31,7 +31,6 @@ from langchain_openai import ChatOpenAI  # noqa: E402
 from flowagent.agent_runtime import ManagedAgentRuntime  # noqa: E402
 from flowagent.function_stage import FunctionTask, run_function_stage  # noqa: E402
 from flowagent.group_analysis import run_group_analysis  # noqa: E402
-from flowagent.local_tools import build_group_analysis_tool  # noqa: E402
 
 DEFAULT_REPORT_SYSTEM = (
     "你是群分析报告撰写人。基于分段纪要与分类统计，输出中文 Markdown 报告，\n"
@@ -66,7 +65,7 @@ PARSE_ARGS_SYSTEM = (
 class _TrackedBound:
     """bind_tools 结果的代理：记录每次调用的 token 用量（缺失为 None）。"""
 
-    def __init__(self, inner: Any, tracker: "TrackedChatModel") -> None:
+    def __init__(self, inner: Any, tracker: TrackedChatModel) -> None:
         self._inner = inner
         self._tracker = tracker
 
@@ -96,7 +95,7 @@ class TrackedChatModel:
         self.inner = inner
         self.calls: list[dict[str, Any]] = []
 
-    def bind_tools(self, tools: list[dict[str, Any]]) -> "_TrackedBound | TrackedChatModel":
+    def bind_tools(self, tools: list[dict[str, Any]]) -> _TrackedBound | TrackedChatModel:
         if not tools:
             return self
         return _TrackedBound(self.inner.bind_tools(tools), self)

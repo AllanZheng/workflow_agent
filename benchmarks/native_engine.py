@@ -58,7 +58,6 @@ class NativeEngine:
         mcp_client: Any = None, local_tools: list | None = None,
         max_tool_iterations: int = 8, temperature: float | None = None,  # noqa: ARG002
     ) -> dict[str, Any]:
-        from flowagent.core.agent import LocalTool
 
         started = time.perf_counter()
         terminal = local_tools or []

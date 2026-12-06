@@ -122,7 +122,8 @@ async def test_total_deadline_expires_during_fallback_without_restarting_clock()
         def __init__(self): self.calls = 0
         async def stream(self, messages, tools, limits):
             self.calls += 1
-            if self.calls == 2: entered.set()
+            if self.calls == 2:
+                entered.set()
             await asyncio.Event().wait()
             yield ModelEvent(kind='completed', text='never')
     budget = Budget(model_total=24, mcp_total=32, deadline_ms=250, main_deadline_ms=70,
@@ -169,10 +170,12 @@ async def test_capability_cancel_or_deadline_reclaims_without_fallback(stage, tr
             stopped.set()
     class Tools(FakeTools):
         async def list(self):
-            if stage == 'discovery': await hang()
+            if stage == 'discovery':
+                await hang()
             return await super().list()
         async def call(self, name, arguments):
-            if stage == 'tool': await hang()
+            if stage == 'tool':
+                await hang()
             return await super().call(name, arguments)
     class Skills:
         def catalog(self): return [{'skill_id': 's1', 'name': 'skill', 'summary': 'summary'}]
@@ -219,8 +222,10 @@ async def test_fixed_workflow_remote_call_obeys_cancel_and_deadline(workflow_kin
     class Tools(FakeTools):
         async def call(self, name, arguments):
             entered.set()
-            try: await asyncio.Event().wait()
-            finally: stopped.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
     tools = Tools(catalog=[{'name': name}])
     if workflow_kind == 'group':
         workflow = build_group_analysis_workflow()
@@ -239,7 +244,8 @@ async def test_fixed_workflow_remote_call_obeys_cancel_and_deadline(workflow_kin
     runner = Runner(workflows={workflow.name: workflow}, context_factory=lambda: ctx, fallback_owner='caller')
     task = asyncio.create_task(runner.run(RunInput(workflow=workflow.name, inputs=inputs)))
     await asyncio.wait_for(entered.wait(), 1)
-    if trigger == 'cancel': runner.cancel(ctx.run_id)
+    if trigger == 'cancel':
+        runner.cancel(ctx.run_id)
     result = await asyncio.wait_for(task, 0.6)
     assert stopped.is_set() and result.status is (Status.CANCELLED if trigger == 'cancel' else Status.FAILED)
     assert result.error.code.value == ('CANCELLED_BY_USER' if trigger == 'cancel' else 'DEADLINE_EXCEEDED')
@@ -270,7 +276,8 @@ async def test_stream_only_publishes_validated_final_reply(turns, expected):
 async def test_slow_consumer_keeps_all_final_text_and_terminal_event():
     reply = 'x' * 2_200_000  # 正文切块超过 1024 条，必须经过队列背压。
     async def work(inputs, ctx):
-        for i in range(1500): ctx.emit(EventKind.STEP_STARTED, {'index': i})
+        for i in range(1500):
+            ctx.emit(EventKind.STEP_STARTED, {'index': i})
         return RunResult(run_id='', status=Status.COMPLETED, reply=reply)
     runner = Runner(workflows={'job': WorkflowSpec(name='job', run=work)}, context_factory=make_context)
     stream = runner.stream(RunInput(workflow='job'))
@@ -299,8 +306,10 @@ async def test_failed_validation_stream_publishes_only_local_fallback():
 @pytest.mark.parametrize('kind,expected', [('model', 'MODEL_BUDGET_EXCEEDED'), ('tool', 'TOOL_BUDGET_EXCEEDED')])
 async def test_fixed_workflow_budget_exceptions_keep_resource_specific_error(kind, expected):
     async def work(inputs, ctx):
-        if kind == 'model': await ctx.budget.reserve_model()
-        else: await ctx.budget.reserve_tool()
+        if kind == 'model':
+            await ctx.budget.reserve_model()
+        else:
+            await ctx.budget.reserve_tool()
         return RunResult(run_id='', status=Status.COMPLETED)
     budget = Budget(model_total=0, mcp_total=0, deadline_ms=5000, main_deadline_ms=5000,
                     fallback_timeout_ms=100)
@@ -419,8 +428,10 @@ async def test_hung_cleanup_does_not_publish_past_deadline():
         entered.set()
         try:
             while not release.is_set():
-                try: await release.wait()
-                except asyncio.CancelledError: continue
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    continue
         finally:
             stopped.set()
     async def work(inputs, ctx):
@@ -448,8 +459,10 @@ async def test_cancel_during_cleanup_wins_over_unpublished_failure():
     entered, stopped = asyncio.Event(), asyncio.Event()
     async def closer():
         entered.set()
-        try: await asyncio.Event().wait()
-        finally: stopped.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
     async def work(inputs, ctx):
         ctx.closers.append(closer)
         raise FlowAgentCoreError(ErrorCode.OUTPUT_INVALID, 'failed before cleanup')

@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from benchmarks._compat import load_manifest, repo_head, resolve_secret, sha256_file  # noqa: E402
+from benchmarks._compat import load_manifest, repo_head, sha256_file  # noqa: E402
 from benchmarks import metrics  # noqa: E402
 from benchmarks.drivers import build_engine  # noqa: E402
 

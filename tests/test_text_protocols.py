@@ -133,7 +133,8 @@ def test_output_limit_with_or_without_body(case, streaming):
     assert error.model_event.raw_finish_reason == case["limit"]
 
 
-@pytest.mark.parametrize(("case", "count"), list(zip(CASES, (2, 3, 1))), ids=["openai", "claude", "gemini"])
+# 严格配对协议用例与断流位置，确保每个协议都参加校验。
+@pytest.mark.parametrize(("case", "count"), list(zip(CASES, (2, 3, 1), strict=True)), ids=["openai", "claude", "gemini"])
 def test_early_eof_and_input_limit_are_distinct(case, count):
     events, error = asyncio.run(invoke(case, True, frames=case["frames"][:count]))
     assert [event.text for event in events] == ["甲"]

@@ -13,7 +13,8 @@ import hashlib
 import logging
 import re
 import uuid
-from typing import Any, AsyncIterator, Mapping
+from typing import Any
+from collections.abc import AsyncIterator, Mapping
 
 from flowagent.adapters.platform.protocol import SkillSnapshotV3
 from flowagent.core.contracts import (

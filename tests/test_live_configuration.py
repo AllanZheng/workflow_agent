@@ -55,9 +55,12 @@ def test_live_tool_evidence_requires_completed_real_call(failure):
     result = SimpleNamespace(status=SimpleNamespace(value=status), usage=SimpleNamespace(mcp_attempts=attempts),
                              reply='核心机房每日巡检一次')
     calls = [{'query': '核心机房巡检频率', 'result': {'data': [{'text': '核心机房每日巡检一次'}]}}]
-    if failure == 'missing_calls': calls = []
-    if failure == 'wrong_query': calls[0]['query'] = '天气'
-    if failure == 'wrong_result': calls[0]['result'] = {'data': [{'text': '无关结果'}]}
+    if failure == 'missing_calls':
+        calls = []
+    if failure == 'wrong_query':
+        calls[0]['query'] = '天气'
+    if failure == 'wrong_result':
+        calls[0]['result'] = {'data': [{'text': '无关结果'}]}
     if failure is None:
         live._assert_l01b_evidence(result, calls)
     else:
@@ -79,10 +82,14 @@ async def test_platform_live_driver_checks_real_response_and_receipt(failure):
                                          'server_version_id': 'server-version', 'outcome': 'success'}]}
     row = {'execution_id': 'execution', 'revision_id': 'revision', 'runtime_id': 'runtime',
            'config_digest': 'digest', 'status': 'loaded', 'details_json': details}
-    if failure == 'skill': details['loaded_skill_versions'] = []
-    if failure == 'tool': details['called_tool_versions'] = []
-    if failure == 'revision': row['revision_id'] = 'other'
-    if failure == 'model': details['model_request_count'] = 0
+    if failure == 'skill':
+        details['loaded_skill_versions'] = []
+    if failure == 'tool':
+        details['called_tool_versions'] = []
+    if failure == 'revision':
+        row['revision_id'] = 'other'
+    if failure == 'model':
+        details['model_request_count'] = 0
     def handler(request):
         if request.url.path == '/v1/agent/respond':
             assert request.headers['authorization'] == 'Bearer desk'

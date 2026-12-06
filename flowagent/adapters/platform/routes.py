@@ -15,16 +15,16 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from typing import Any, AsyncIterator
+from typing import Any
+from collections.abc import AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from flowagent.adapters.platform import context as platform_context
-from flowagent.adapters.platform.capabilities_runtime import ModelAuthorizer
 from flowagent.adapters.platform.protocol import ExecutionRequest
 from flowagent.adapters.platform.receipts import build_response, error_envelope
-from flowagent.core.contracts import ErrorCode, FlowAgentCoreError, RunInput, Status
+from flowagent.core.contracts import FlowAgentCoreError, Status
 from flowagent.core.runner import Runner
 
 logger = logging.getLogger("flowagent.platform.routes")
@@ -241,7 +241,7 @@ def _reject_stream_only(model: ExecutionRequest) -> None:
 
 
 def _sse(payload: dict[str, Any]) -> bytes:
-    return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n".encode("utf-8")
+    return f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n".encode()
 
 
 class _BareResult:

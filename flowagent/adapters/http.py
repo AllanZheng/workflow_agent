@@ -21,6 +21,17 @@ from flowagent.core.context import RunContext
 from flowagent.core.contracts import RunInput
 
 
+def package_fingerprint() -> str:
+    """给验收关联运行代码，不把健康检查误当成外部业务连通性证明。"""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    modules = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*.py')}
+    return hashlib.sha256(json.dumps(modules, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def build_http_app(settings: dict[str, Any]) -> Any:
     """settings: {config_path, profile_name?, fallback_owner?}；返回 FastAPI 实例。"""
     try:
@@ -165,7 +176,10 @@ def build_http_app(settings: dict[str, Any]) -> Any:
     @app.get("/health")
     async def health() -> Any:
         # 配置健康检查：不触发付费模型请求（模型连通性不在 health 内验证）。
+        from flowagent import __version__
+
         return JSONResponse({
+            'package_version': __version__, 'package_fingerprint': package_fingerprint(),
             "ok": True,
             "version": "3",
             "workflows": sorted(runner.workflows),

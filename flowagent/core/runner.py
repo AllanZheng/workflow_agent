@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, AsyncIterator, Callable
+from dataclasses import replace
+from typing import Any
+from collections.abc import AsyncIterator, Callable
 
 from flowagent.core.agent import AgentOutcome, ToolRegistry, run_agent
 from flowagent.core.contracts import (
@@ -97,8 +99,13 @@ class Runner:
                 Status.FAILED, Status.CANCELLED)
             if failed and (context is None or context.cancelled or queue.full()):
                 # 不再需要的未交付正文和进度必须让位给错误终态，停读时也能释放执行号。
+                started = None
                 while not queue.empty():
-                    queue.get_nowait()
+                    pending = queue.get_nowait()
+                    if pending is not None and pending.kind is EventKind.RUN_STARTED:
+                        started = pending
+                if started is not None:
+                    queue.put_nowait(started)
                 space_available.set()
             while queue.full():
                 space_available.clear()
@@ -114,6 +121,7 @@ class Runner:
 
         task = asyncio.create_task(self._execute_and_signal(queue, sink, sink_async, request, context))
         stream_ctx: RunContext | None = None
+        delivered_seq = 0
         try:
             while True:
                 event = await queue.get()
@@ -129,7 +137,9 @@ class Runner:
                         and stream_ctx.budget.remaining_total_ms() <= 0)
                     if stopped:
                         continue
-                yield event
+                # 进度允许丢弃；对外序号按实际交付计算，不能暴露清队列造成的空洞。
+                yield replace(event, seq=delivered_seq)
+                delivered_seq += 1
                 if event.kind is EventKind.RUN_FINISHED:
                     break
         finally:
@@ -298,9 +308,8 @@ class Runner:
                     route_reason = preflight_reason  # dependency_missing
         except FlowAgentCoreError as exc:
             return await self._handle_primary_error(ctx, request, exc, "preflight")
-        if (request.workflow == "group_analysis" and request.inputs.get("function_task")
-                and route_reason != "registered"):
-            # 平台显式固定任务禁用或缺依赖时，不能伪装为自主任务成功。
+        if request.workflow == "group_analysis" and route_reason != "registered":
+            # 原生和平台的显式固定任务均不能伪装为自主任务成功。
             ctx.budget.switch_path("fixed")
             return await self._handle_primary_error(
                 ctx, request, FlowAgentCoreError(ErrorCode.CAPABILITY_UNAVAILABLE,

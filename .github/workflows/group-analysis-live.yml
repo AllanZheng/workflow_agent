@@ -1,0 +1,43 @@
+name: Group analysis live acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner that can reach the real model and IM
+        type: choice
+        default: ubuntu-latest
+        options: [ubuntu-latest, self-hosted]
+
+jobs:
+  live:
+    runs-on: ${{ inputs.runner }}
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
+      MODEL_BASE_URL: ${{ secrets.MODEL_BASE_URL }}
+      MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+      MODEL_NAME: ${{ secrets.MODEL_NAME }}
+      IM_BASE_URL: ${{ secrets.IM_BASE_URL }}
+      IM_TOOLS_MCP_TOKEN: ${{ secrets.IM_TOOLS_MCP_TOKEN }}
+      MANIFEST_JSON: ${{ secrets.GROUP_ANALYSIS_ACCEPTANCE_MANIFEST_JSON }}
+      GROUP_ANALYSIS_ACCEPTANCE_MANIFEST: artifacts/live-manifest.json
+      GROUP_ANALYSIS_ACCEPTANCE_RUN_DIR: artifacts/live-business
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare explicitly configured manifest
+        run: python -c "import os,pathlib; p=pathlib.Path('artifacts/live-manifest.json'); p.parent.mkdir(parents=True,exist_ok=True); p.write_text(os.environ.get('MANIFEST_JSON',''),encoding='utf8')"
+      - run: python -m pip install '.[api,dev]'
+      - name: Run all real automatic cases
+        run: python -m pytest tests/test_group_analysis_live.py -m live -ra --junitxml=artifacts/live.xml --basetemp=artifacts/live-tmp
+      - name: Export manual-review template without declaring business acceptance
+        if: success()
+        run: python -c "from pathlib import Path; from scripts.group_analysis_acceptance import finalize_acceptance; r=finalize_acceptance(Path('artifacts/live-business'),Path('artifacts/live-business/review.json')); assert r['status']=='pending_manual',r"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: group-analysis-live-evidence
+          path: artifacts/

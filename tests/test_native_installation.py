@@ -3,94 +3,40 @@
 标记 installation：默认离线回归不执行；阶段验收显式运行：
     python -m pytest tests/test_native_installation.py -m installation -ra
 
-边界说明（与测试方案 §5.10 一致）：
-- 本阶段验证"非源码目录、非 editable、PYTHONPATH 清空"的 wheel 安装；
-- 依赖隔离与 amd64 容器真实启动属 M4 最终制品验收；
-- 这里用 --system-site-packages 借用已装依赖以适配离线机器，并在结论中注明。
+构建 wheel/sdist，在普通独立 venv 安装全部依赖，从源码外验证三入口。
 """
 from __future__ import annotations
 
-import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from tests.native_installation_helpers import run_command as _run
+
 pytestmark = pytest.mark.installation
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _run(cmd: list[str], *, cwd: Path, env_extra: dict | None = None) -> subprocess.CompletedProcess:
-    import os
-
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
-    env["PYTHONIOENCODING"] = "utf-8"  # 中文输出按 UTF-8 解码（Windows 默认 GBK 会炸）
-    env.update(env_extra or {})
-    return subprocess.run(
-        cmd, cwd=cwd, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", env=env, timeout=300,
-    )
+def _entry_run(installed_wheel: dict, cmd: list[str], cwd: Path):
+    """依靠真实安装解析模块，不向子进程注入源码路径。"""
+    return _run(cmd, cwd=cwd)
 
 
-def _entry_run(installed_wheel: dict, cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    """以 wheel 优先的 PYTHONPATH 在源码目录外执行入口。"""
-    return _run(cmd, cwd=cwd, env_extra={"PYTHONPATH": installed_wheel["pythonpath"]})
-
-
-def test_python311_compiles_all_package_sources() -> None:
-    """使用真实 3.11 编译器检查全部包模块，不依赖当前测试解释器的语法。"""
-    import os
-    import shutil
-    interpreter = os.environ.get("TEST_PYTHON311") or shutil.which("python3.11")
-    if not interpreter:
-        pytest.skip("未配置 Python 3.11；设置 TEST_PYTHON311 后单独执行")
+def test_supported_python_compiles_all_package_sources() -> None:
+    """每个矩阵解释器必须编译全部源码，不再条件跳过。"""
     script = (
         "import pathlib,sys\n"
-        "assert sys.version_info[:2] == (3, 11), 'TEST_PYTHON311 must be Python 3.11'\n"
         "root=pathlib.Path(sys.argv[1]); paths=sorted(root.rglob('*.py'))\n"
         "assert paths and (root/'adapters'/'http.py') in paths\n"
         "for path in paths: compile(path.read_bytes(), str(path), 'exec')\n"
         "print('PY311-COMPILED', len(paths))\n"
     )
-    result = _run([interpreter, "-c", script, str(PROJECT_ROOT / "flowagent")], cwd=PROJECT_ROOT)
+    result = _run([sys.executable, "-c", script, str(PROJECT_ROOT / "flowagent")], cwd=PROJECT_ROOT)
     assert result.returncode == 0, result.stderr
     assert "PY311-COMPILED" in result.stdout
-
-
-@pytest.fixture(scope="module")
-def installed_wheel(tmp_path_factory) -> dict:
-    """构建 wheel 并安装到独立 target 目录；返回 {python, wheel, pythonpath}。
-
-    离线机器阶段方案（与测试方案 §5.10 的偏差已注明）：
-    - wheel 安装到 target 目录并置于 PYTHONPATH 首位——flowagent 解析自 wheel 而非源码；
-    - 依赖由当前 venv 的 site-packages 提供（无独立依赖隔离，M4 最终制品再收紧）；
-    - 入口脚本一律在源码目录外运行。
-    """
-    wheel_dir = tmp_path_factory.mktemp("wheel")
-    # 清理 setuptools 构建缓存：避免旧模块从 build/ 混入最终 wheel。
-    import shutil as _shutil
-
-    _shutil.rmtree(PROJECT_ROOT / "build", ignore_errors=True)
-    build = _run([sys.executable, "-m", "pip", "wheel", ".", "--no-deps", "-w", str(wheel_dir)],
-                 cwd=PROJECT_ROOT)
-    assert build.returncode == 0, f"wheel build failed: {build.stderr[-2000:]}"
-    wheels = list(wheel_dir.glob("flowagent-*.whl"))
-    assert wheels, "flowagent wheel not produced"
-
-    import site
-
-    target = tmp_path_factory.mktemp("wheeltarget")
-    install = _run([sys.executable, "-m", "pip", "install", "--no-deps", "--target", str(target),
-                    str(wheels[0])], cwd=wheel_dir)
-    assert install.returncode == 0, f"wheel install failed: {install.stderr[-2000:]}"
-    # PYTHONPATH 首位 = wheel target；父 venv site-packages 提供依赖。
-    sep = ";" if sys.platform == "win32" else ":"
-    parent_site = sep.join(site.getsitepackages())
-    pythonpath = f"{target}{sep}{parent_site}"
-    return {"python": Path(sys.executable), "wheel": wheels[0], "pythonpath": pythonpath}
 
 
 def test_wheel_contains_all_subpackages(installed_wheel) -> None:
@@ -118,6 +64,28 @@ def test_wheel_contains_all_subpackages(installed_wheel) -> None:
     leftover = [name for name in old_modules if name in names]
     assert not leftover, f"wheel 仍含旧执行模块：{leftover}"
     assert not any(name.startswith("flowagent/execution/") for name in names)
+    with zipfile.ZipFile(installed_wheel['rebuilt_wheel']) as rebuilt:
+        # sdist 再构建必须保留同一运行模块清单。
+        assert {n for n in names if n.startswith('flowagent/')} == {
+            n for n in rebuilt.namelist() if n.startswith('flowagent/')}
+
+
+def test_installed_dependencies_are_isolated(installed_wheel, tmp_path) -> None:
+    """防止安装验收通过父解释器或 PYTHONPATH 偷借依赖。"""
+    script = (
+        "import os,site,sys,flowagent,json; "
+        "print(json.dumps({'prefix':sys.prefix,'module':flowagent.__file__,"
+        "'path':os.environ.get('PYTHONPATH'),'user_site':site.ENABLE_USER_SITE}))"
+    )
+    result = _entry_run(installed_wheel, [str(installed_wheel['python']), '-c', script], tmp_path)
+    assert result.returncode == 0, result.stderr
+    import json
+
+    data = json.loads(result.stdout)
+    assert Path(data['prefix']).resolve() != Path(sys.prefix).resolve(), 'borrowed parent interpreter'
+    assert data['path'] is None, 'PYTHONPATH must not substitute for installation'
+    assert data['user_site'] is False
+    assert Path(data['module']).resolve().is_relative_to(Path(data['prefix']).resolve())
 
 
 def test_python_entrypoint_from_outside_source(installed_wheel, tmp_path) -> None:
@@ -149,9 +117,18 @@ def test_python_entrypoint_from_outside_source(installed_wheel, tmp_path) -> Non
 
 def test_cli_entrypoint_from_outside_source(installed_wheel, tmp_path) -> None:
     """CLI 入口：flowagent --version 与 run 子命令可用（服务不真实启动）。"""
-    version = _entry_run(installed_wheel, [str(installed_wheel["python"]), "-m", "flowagent", "--version"], tmp_path)
+    version = _entry_run(installed_wheel, [str(installed_wheel["flowagent"]), "--version"], tmp_path)
     assert version.returncode == 0, version.stderr[-1000:]
-    assert "flowagent" in version.stdout
+    # 从独立环境读取版本，校验安装元数据、运行时和 CLI 一致。
+    metadata = _entry_run(
+        installed_wheel,
+        [str(installed_wheel["python"]), "-c",
+         "from importlib.metadata import version; from flowagent import __version__; "
+         "assert version('flowagent') == __version__; print(__version__)"],
+        tmp_path,
+    )
+    assert metadata.returncode == 0, metadata.stderr[-1000:]
+    assert version.stdout.strip() == f"flowagent {metadata.stdout.strip()}"
 
     help_run = _entry_run(installed_wheel, [str(installed_wheel["python"]), "-m", "flowagent", "run", "--help"], tmp_path)
     assert help_run.returncode == 0
@@ -174,11 +151,11 @@ def test_http_entrypoint_from_outside_source(installed_wheel, tmp_path) -> None:
     script.write_text(
         "from fastapi.testclient import TestClient\n"
         "from flowagent.adapters.http import build_http_app\n"
-        "app = build_http_app({'config_path': r'%s', 'profile_name': 'default'})\n"
+        f"app = build_http_app({{'config_path': r'{profile}', 'profile_name': 'default'}})\n"
         "client = TestClient(app)\n"
         "r = client.get('/health')\n"
         "assert r.status_code == 200 and r.json()['ok'] is True\n"
-        "print('HTTP-ENTRY-OK')\n" % profile,
+        "print('HTTP-ENTRY-OK')\n",
         encoding="utf-8",
     )
     run = _entry_run(installed_wheel, [str(installed_wheel["python"]), str(script)], tmp_path)

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "default_profile": "group",
+  "profiles": {
+    "group": {
+      "model": {
+        "base_url_env": "MODEL_BASE_URL", "api_key_env": "MODEL_API_KEY", "name_env": "MODEL_NAME",
+        "parameters": {"temperature": 0}
+      },
+      "mcp_servers": [{
+        "name": "im", "transport": "streamable_http", "url_env": "IM_MCP_URL",
+        "headers_env": "IM_MCP_HEADERS_JSON", "allowed_tools": ["fetch_group_analysis_input"],
+        "timeout_seconds": 10
+      }],
+      "workflows": {
+        "chat": {"enabled": true}, "group_analysis": {"enabled": true},
+        "consultation_stage": {"enabled": false}, "knowledge_query": {"enabled": false}
+      },
+      "workflow_bindings": {"group_analysis": {"fetch_tool": "im__fetch_group_analysis_input"}},
+      "group_analysis": {"timezone": "Asia/Shanghai", "default_days": 7},
+      "limits": {
+        "deadline_ms": 90000, "main_deadline_ms": 60000, "fallback_timeout_ms": 30000,
+        "model_calls": 24, "tool_calls": 32, "context_bytes": 131072
+      },
+      "max_active_runs": 8
+    }
+  }
+}

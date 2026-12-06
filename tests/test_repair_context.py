@@ -676,7 +676,7 @@ async def test_concurrent_platform_requests_isolate_context(monkeypatch):
             platform_context.reset_capabilities(token)
         return transport.requests[0], caps.model_context
     results = await asyncio.gather(invoke('a'), invoke('b'))
-    for label, (sent, state) in zip(('a', 'b'), results):
+    for label, (sent, state) in zip(('a', 'b'), results, strict=False):
         system = sent['messages'][0]['content']
         assert 'prompt-' + label in system and 'memory-' + label in system
         assert 'prompt-' + ('b' if label == 'a' else 'a') not in system

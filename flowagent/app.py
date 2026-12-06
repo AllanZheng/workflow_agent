@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 from typing import Any
+import json
+import logging
 
 from flowagent.clients.mcp import McpServerConfig, McpSession
 from flowagent.clients.model import ManagedTextModel, OpenAICompatibleModel
@@ -15,7 +17,6 @@ from flowagent.config import (
     build_mcp_configs,
     request_model_source,
     resolve_model_spec,
-    select_profile,
     workflow_enabled_map,
 )
 from flowagent.core.context import Budget, ManagedChat, RunContext
@@ -26,6 +27,28 @@ from flowagent.workflows.consultation import build_consultation_workflow
 from flowagent.workflows.group_analysis import build_group_analysis_workflow
 from flowagent.workflows.knowledge import build_knowledge_workflow
 
+logger = logging.getLogger('flowagent.app')
+
+
+def _cause_type(error: BaseException) -> str:
+    """SDK 任务组会包装网络错误；保留具体连接原因且不输出凭据或响应正文。"""
+    pending, seen = [error], set()
+    for _ in range(32):
+        if not pending:
+            break
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        name = type(current).__name__
+        if name in ('ConnectError', 'ConnectionError', 'ConnectionRefusedError'):
+            return name
+        pending.extend(getattr(current, 'exceptions', ()))
+        cause = current.__cause__ or current.__context__
+        if cause is not None:
+            pending.append(cause)
+    return type(error.__cause__ or error).__name__
+
 
 class CompositeTools(Tools):
     """多 MCP 服务器聚合：目录合并（server__tool 天然无碰撞），按前缀路由调用。"""
@@ -35,14 +58,19 @@ class CompositeTools(Tools):
         self._sessions: list[McpSession] = []
         self._routes: dict[str, McpSession] = {}
 
-    async def __aenter__(self) -> "CompositeTools":
+    async def __aenter__(self) -> CompositeTools:
         # 惰性连接失败的服务跳过（非必需服务离线不阻止执行）。
         for config in self._servers:
             session = McpSession(config)
             try:
                 await session.open()
                 await session.list()
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                # 失败会话也由当前所有者关闭，且不能静默丢失依赖错误。
+                await session.close()
+                logger.warning(json.dumps({'event': 'mcp_discovery_failed', 'server': config.name,
+                                           'code': 'CAPABILITY_UNAVAILABLE',
+                                           'cause_type': _cause_type(exc)}))
                 continue
             self._sessions.append(session)
             self._routes[config.name] = session

@@ -133,7 +133,7 @@ def build_consultation_workflow(*, system_base: str = "你是风险会商助手�
     return WorkflowSpec(name="consultation_stage", run=run)
 
 
-async def _code_driven_search(ctx: Any, tools: "_WikiOnlyTools", materials: str) -> str:
+async def _code_driven_search(ctx: Any, tools: _WikiOnlyTools, materials: str) -> str:
     """required 模式的代码发起检索：取第一个知识工具，成功结果进证据与提示。"""
     from flowagent.core.context import BudgetExceeded, await_capability, await_remote_tool
 
@@ -193,7 +193,6 @@ async def _validate_with_repair(ctx: Any, stage: str, draft_text: str):
     except BudgetExceeded as exc:
         raise FlowAgentCoreError(ErrorCode.MODEL_BUDGET_EXCEEDED, str(exc)) from exc
     repaired = None
-    feedback = _validate_with_repair.__doc__ or ""
     async for event in ctx.stream_model(
         [{"role": "system", "content": _stage_system(stage, "off") + " 你上一版输出未通过校验，请修正。"},
          {"role": "user", "content": f"上一版输出：\n{draft_text[:4000]}\n\n请重新输出符合 schema 的单个 JSON 对象。"}],

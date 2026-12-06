@@ -44,7 +44,6 @@ def build_knowledge_workflow(*, bindings: dict[str, str] | None = None) -> Workf
             await ctx.budget.reserve_tool()
         except BudgetExceeded as exc:
             raise FlowAgentCoreError(ErrorCode.TOOL_BUDGET_EXCEEDED, str(exc)) from exc
-        from flowagent.core.contracts import ToolResultData
 
         result = await await_remote_tool(ctx, lambda: ctx.tools.call(bindings["search"], {"query": question}))
         # 检索计入证据：知识状态/引用过滤的唯一依据（K01/K02）。

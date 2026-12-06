@@ -937,7 +937,7 @@ def _chat_terminal_names(runner):
     """轻量内省：从 chat run 闭包读注入的终端工具名（不发模型请求）。"""
     spec = runner.workflows["chat"]
     cells = {name: cell.cell_contents for name, cell in
-             zip(spec.run.__code__.co_freevars, spec.run.__closure__ or ())}
+             zip(spec.run.__code__.co_freevars, spec.run.__closure__ or (), strict=False)}
     return sorted(t.name for t in (cells.get("tools") or []))
 
 

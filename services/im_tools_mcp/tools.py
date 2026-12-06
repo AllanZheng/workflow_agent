@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from .window import ANALYSIS_TIMEZONE
 from typing import Any
 
@@ -353,16 +353,20 @@ async def fetch_group_analysis_input(
     page_count = 0
     partial_reasons: list[str] = []
     for_limit = settings.max_pages_per_segment
-    async for page in im.iter_message_pages(conversation_id, max_pages=for_limit):
+    has_more = False
+    skipped_invalid = 0
+    async for record in im.iter_message_page_records(conversation_id, max_pages=for_limit):
         page_count += 1
-        oldest_ts: datetime | None = None
-        for message in page:
+        has_more = record.has_more
+        if not record.items and has_more:
+            partial_reasons.append('pagination_inconsistent')
+            break
+        for message in record.items:
             message_id = message.get("id")
             ts = _parse_message_ts(message.get("created_at"))
-            if type(message_id) is not int or ts is None:
+            if type(message_id) is not int or message_id < 1 or ts is None or ts.tzinfo is None or ts.utcoffset() is None:
+                skipped_invalid += 1
                 continue
-            if oldest_ts is None or ts < oldest_ts:
-                oldest_ts = ts
             if not window.start <= ts < window.end or message_id in rows:
                 continue
             line = _format_message(message, nicknames)
@@ -373,21 +377,20 @@ async def fetch_group_analysis_input(
                                   if type(item) is int and item > 0]
                 rows[message_id] = (ts, line, sender if type(sender) is int else None,
                                     attachment_ids, message.get("file_name"))
-        # 分页从最新往最老翻；本页最老一条已早于窗口起点，说明更老的页
-        # 不可能再有落在窗口内的消息，提前停止（评审性能问题 9a）。
-        if oldest_ts is not None and oldest_ts < window.start:
-            break
-    if page_count >= for_limit:
+        # ID 排序不保证 created_at 排序，必须由上游结束信号决定完整性。
+    if page_count >= for_limit and has_more:
         partial_reasons.append("page_limit")
+    if skipped_invalid:
+        partial_reasons.append('invalid_message')
     ordered = sorted(rows.items(), key=lambda item: (item[1][0], item[0]))
     messages: list[dict[str, Any]] = []
     used_chars = 0
     attachment_budget = MAX_ATTACHMENT_LOOKUPS
     for message_id, (ts, line, sender_id, attachment_ids, file_name) in ordered:
-        if len(messages) >= 1000:
+        if len(messages) >= settings.max_analysis_messages:
             partial_reasons.append("message_limit")
             break
-        if used_chars + len(line) > 120000:
+        if used_chars + len(line) > settings.max_analysis_chars:
             partial_reasons.append("char_limit")
             break
         entry: dict[str, Any] = {"message_ref": f"m{message_id}", "timestamp": ts.isoformat(),
@@ -417,7 +420,7 @@ async def fetch_group_analysis_input(
                    "end_exclusive": window.end.isoformat()},
         "status": "partial" if partial_reasons else "complete",
         "partial_reasons": partial_reasons,
-        "counts": {"fetched_unique": len(rows), "included": len(messages)},
+        "counts": {"fetched_unique": len(rows), "included": len(messages), 'skipped_invalid': skipped_invalid},
         "messages": messages,
     }
 
