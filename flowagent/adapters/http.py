@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
+from collections import OrderedDict
+from contextlib import aclosing, contextmanager
 from urllib.parse import urlsplit
 from typing import Any
 
@@ -40,6 +41,50 @@ def build_http_app(settings: dict[str, Any]) -> Any:
     max_active = int(profile.get("max_active_runs", config.get("max_active_runs", 8)))
     admission = asyncio.Semaphore(max_active)
     app = FastAPI(title="flowagent native", version="3")
+    active = {}
+    receipts = OrderedDict()
+
+    def check_available(request):
+        """同一关联号运行期间拒绝并发提交，保留旧客户端顺序复用的语义。"""
+        if managed and request.correlation_id and request.correlation_id in active:
+            raise HTTPException(409, "correlation already running")
+
+    @contextmanager
+    def observe(request, context):
+        """仅追踪托管聊天。结束执行和流清理后再发布退出凭据。"""
+        key = request.correlation_id
+        result = {}
+        if context is None or not key:
+            yield result
+            return
+        check_available(request)
+        active[key] = context.run_id
+        receipts.pop(key, None)
+        try:
+            yield result
+        finally:
+            active.pop(key)
+            error = result.get("error") or {}
+            # 传输层可能先断开，独立核验执行清理，不能把断连本身当作退出证明。
+            exited = context.diagnostics.get("managed_cleanup_complete") is True
+            receipts[key] = {
+                "native_id": context.run_id, "exited": exited,
+                "status": result.get("status", "canceled" if exited else "unknown"),
+                "text": result.get("reply", "") if result.get("status") == "completed" else "",
+                "error": error.get("upstream_code"), "model": result.get("actual_model"),
+                "finish_reason": result.get("finish_reason"), "usage": result.get("usage"),
+            }
+            if len(receipts) > 256:
+                receipts.popitem(last=False)
+
+    @app.get("/runs/by-correlation/{correlation_id}")
+    async def inspect_run(correlation_id: str):
+        """仅供可信内部平台查询托管任务，服务不得直接暴露在公网。"""
+        if correlation_id in active:
+            return {"native_id": active[correlation_id], "status": "running", "exited": False}
+        if correlation_id not in receipts:
+            raise HTTPException(404, "unknown correlation")
+        return receipts[correlation_id]
 
     def _parse_run_input(payload: dict[str, Any]) -> RunInput:
         workflow = payload.get("workflow") if isinstance(payload, dict) else None
@@ -136,8 +181,11 @@ def build_http_app(settings: dict[str, Any]) -> Any:
         if admission.locked():
             raise HTTPException(status_code=429, detail="max active runs reached")
         async with admission:
-            result = await runner.run(request, context=_managed_context(payload, streaming=False))
-        return result.to_public_dict()
+            context = _managed_context(payload, streaming=False)
+            with observe(request, context) as receipt:
+                result = await runner.run(request, context=context)
+                receipt.update(result.to_public_dict())
+        return receipt
 
     @app.post("/runs/stream")
     async def runs_stream(payload: dict[str, Any]) -> Any:
@@ -146,13 +194,16 @@ def build_http_app(settings: dict[str, Any]) -> Any:
             raise HTTPException(status_code=429, detail="max active runs reached")
 
         context = _managed_context(payload, streaming=True)
+        receipt = {}
 
         async def event_source() -> Any:
-            # SSE 建立后不再改变 HTTP 状态；准入在流内以非阻塞方式等待。
+            """Record the public terminal event without retaining the connection."""
             async with admission, aclosing(runner.stream(request, context=context)) as events:
                 import json as _json
 
                 async for event in events:
+                    if event.kind.value == "run.finished":
+                        receipt.update(event.data["result"])
                     # 先生成 JSON 再拼接 SSE，兼容 Python 3.10/3.11 的 f-string 语法。
                     data = _json.dumps({
                         'run_id': event.run_id, 'seq': event.seq, 'kind': event.kind.value,
@@ -160,7 +211,18 @@ def build_http_app(settings: dict[str, Any]) -> Any:
                     }, ensure_ascii=False, default=str)
                     yield f"data: {data}\n\n"
 
-        return StreamingResponse(event_source(), media_type="text/event-stream")
+        class ObservedStream(StreamingResponse):
+            async def __call__(self, scope, receive, send):
+                """Reserve the correlation before sending headers, including on disconnect."""
+                with observe(request, context) as result:
+                    try:
+                        async with aclosing(self.body_iterator):
+                            await super().__call__(scope, receive, send)
+                    finally:
+                        result.update(receipt)
+
+        response = ObservedStream if managed and request.correlation_id else StreamingResponse
+        return response(event_source(), media_type="text/event-stream")
 
     @app.get("/health")
     async def health() -> Any:

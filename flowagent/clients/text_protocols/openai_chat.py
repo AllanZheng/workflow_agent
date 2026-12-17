@@ -18,7 +18,11 @@ class OpenAIChat(Protocol):
         messages = request.messages()
         if request.system:
             messages.insert(0, {"role": role, "content": request.system})
-        return {"model": conn.model, "messages": messages, "stream": streaming, field: conn.output_token_limit}
+        body = {"model": conn.model, "messages": messages, "stream": streaming, field: conn.output_token_limit}
+        # 与工作台直连协议一致，避免推理占完兼容端的正文额度。
+        if conn.protocol_options.get("reasoning_effort") == "none":
+            body["reasoning_effort"] = "none"
+        return body
 
 
     def completion(self, data):

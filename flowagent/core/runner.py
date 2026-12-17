@@ -136,7 +136,10 @@ class Runner:
             if not task.done():
                 task.cancel()
             try:
-                await task
+                # Starlette 断流会持续取消消费者，避免第二次取消中断已开始的回收。
+                from anyio import CancelScope
+                with CancelScope(shield=True):
+                    await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
 
@@ -203,6 +206,9 @@ class Runner:
             try:
                 await ctx.reclaim_children()
                 await ctx.aclose()
+                # 客户端断开时可能没有终态事件；退出仍须以实际资源回收为准。
+                if ctx.managed_chat is not None and not ctx.diagnostics.get("capability_cleanup_pending"):
+                    ctx.diagnostics["managed_cleanup_complete"] = True
             except BaseException:
                 async with self._active_lock:
                     if self._active.get(ctx.run_id) is ctx:
