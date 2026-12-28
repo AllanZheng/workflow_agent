@@ -162,6 +162,24 @@ class RunResult:
     clarification: Clarification | None = None
 
     managed_text: dict[str, Any] | None = None
+    tool_chat: dict[str, Any] | None = None
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    skill_receipts: list[dict[str, Any]] = field(default_factory=list)
+
+    def _public_tool_chat(self) -> dict:
+        """只公开本轮生效的限制、调用来源和注入身份，不序列化上下文对象。"""
+        if self.tool_chat is None:
+            return {}
+        policy = {key: self.tool_chat[key] for key in ("version", "policy", "aliases", "max_rounds", "rounds")}
+        if skill := self.tool_chat.get("skill"):
+            policy["skill"] = {key: skill[key] for key in ("version_id", "digest")}
+        return {
+            "tool_chat": policy,
+            "tool_calls": [{key: row[key] for key in ("call_ref", "alias", "status", "source_ref")
+                            if row.get(key) is not None} for row in self.tool_calls],
+            "skill_receipts": [{key: row[key] for key in ("skill_version_id", "status")}
+                               for row in self.skill_receipts],
+        }
 
     def to_public_dict(self) -> dict[str, Any]:
         """对外序列化：error 拆 code/message，usage 平铺；不包含内部字段。"""
@@ -194,7 +212,9 @@ class RunResult:
                 "hints": self.clarification.hints,
                 "continuation": self.clarification.continuation,
             },
-            **(self.managed_text or {}),
+            **{k: v for k, v in (self.managed_text or {}).items() if k in (
+                "actual_model", "finish_reason", "raw_finish_reason", "truncated", "correlation_id", "exited")},
+            **self._public_tool_chat(),
         }
 
 

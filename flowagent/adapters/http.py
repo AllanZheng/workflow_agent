@@ -12,6 +12,9 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from contextlib import aclosing, contextmanager
+import os
+import re
+import uuid
 from urllib.parse import urlsplit
 from typing import Any
 
@@ -20,6 +23,48 @@ from flowagent.clients.text_protocols import TEXT_PROTOCOLS, TextConnection
 from flowagent.config import load_profile_config, request_model_source, select_profile
 from flowagent.core.context import RunContext
 from flowagent.core.contracts import RunInput
+
+
+TOOL_VERSION = "gap-tool-chat-v1"
+EVENT_FIELDS = {
+    "run.started": ("workflow",),
+    "step.started": ("round", "terminal_tool"),
+    "step.finished": ("round", "published", "terminal_tool", "status"),
+    "tool.finished": ("name", "status"),
+    "text.delta": ("text",),
+    "run.finished": ("result",),
+}
+
+
+def _tool_settings(payload: dict, trusted_url: str | None):
+    """校验显式协议，业务文本、历史及工具参数都不能覆盖运行上限和网关。"""
+    from flowagent.clients.gap_gateway import validate_aliases, validate_gateway
+
+    policy = payload["tool_chat"]
+    if not isinstance(policy, dict) or policy.get("version") != TOOL_VERSION:
+        raise ValueError("unsupported_tool_chat_version")
+    required = {"version", "policy", "aliases", "max_rounds", "model_total", "tool_total"}
+    if set(policy) - {"skill"} != required or policy["policy"] not in ("auto", "required"):
+        raise ValueError("invalid_skill_policy")
+    limits = (("max_rounds", 1, 24), ("model_total", 0, 24), ("tool_total", 0, 32))
+    if any(type(policy[k]) is not int or not low <= policy[k] <= high for k, low, high in limits):
+        raise ValueError("invalid_tool_budget")
+    key = payload.get("correlation_id")
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", key):
+        raise ValueError("invalid_correlation_id")
+    if "skill" in policy:
+        skill = policy["skill"]
+        if (not isinstance(skill, dict) or set(skill) != {"version_id", "digest"}
+                or not isinstance(skill["version_id"], str) or not isinstance(skill["digest"], str)
+                or not re.fullmatch("[a-f0-9]{64}", skill["digest"])
+                or not isinstance(payload.get("system"), str) or not payload["system"].strip()):
+            raise ValueError("invalid_skill_policy")
+        if str(uuid.UUID(skill["version_id"])) != skill["version_id"]:
+            raise ValueError("invalid_skill_policy")
+    aliases = validate_aliases(policy["aliases"])
+    if aliases or "gateway" in payload:
+        validate_gateway(payload.get("gateway"), trusted_url)
+    return policy
 
 
 def build_http_app(settings: dict[str, Any]) -> Any:
@@ -37,6 +82,7 @@ def build_http_app(settings: dict[str, Any]) -> Any:
     except Exception:  # noqa: BLE001 - 未知 profile：启动即报错（404 语义）
         raise
     managed = request_model_source(profile)
+    gateway_url = settings.get("gateway_url", os.environ.get("GAP_GATEWAY_URL"))
     runner = build_runner(profile, fallback_owner=settings.get("fallback_owner", "local"))
     max_active = int(profile.get("max_active_runs", config.get("max_active_runs", 8)))
     admission = asyncio.Semaphore(max_active)
@@ -73,6 +119,9 @@ def build_http_app(settings: dict[str, Any]) -> Any:
                 "text": result.get("reply", "") if result.get("status") == "completed" else "",
                 "error": error.get("upstream_code"), "model": result.get("actual_model"),
                 "finish_reason": result.get("finish_reason"), "usage": result.get("usage"),
+                **{field: result[field] for field in ("tool_chat", "tool_calls", "skill_receipts",
+                                                       "raw_finish_reason", "execution_path", "correlation_id")
+                   if field in result and "tool_chat" in result},
             }
             if len(receipts) > 256:
                 receipts.popitem(last=False)
@@ -123,12 +172,26 @@ def build_http_app(settings: dict[str, Any]) -> Any:
         )
 
     def _managed_context(payload: dict[str, Any], *, streaming: bool) -> RunContext | None:
+        """先完成全部信封检查，再创建运行级连接，未协商旧请求保持原状。"""
         if not managed:
+            if "tool_chat" in payload:
+                raise HTTPException(422, "tool_model_unsupported")
             return None
+        tool_chat = None
+        if "tool_chat" in payload:
+            try:
+                tool_chat = _tool_settings(payload, gateway_url)
+            except ValueError as exc:
+                reason = str(exc)
+                allowed = {"invalid_gateway", "untrusted_gateway", "invalid_skill_policy", "invalid_tool_budget",
+                           "unsupported_tool_chat_version", "invalid_correlation_id", "invalid_tool_aliases"}
+                raise HTTPException(422, reason if reason in allowed else "invalid_tool_chat") from None
         connection = payload.get("model_connection")
         if not isinstance(connection, dict):
-            raise HTTPException(422, "managed chat requires model_connection")
+            raise HTTPException(422, "invalid_model_connection" if tool_chat else "managed chat requires model_connection")
         protocol, auth_mode = connection.get("protocol"), connection.get("auth_mode")
+        if tool_chat and protocol != "openai_chat":
+            raise HTTPException(422, "tool_model_unsupported")
         if not isinstance(protocol, str) or protocol not in TEXT_PROTOCOLS or auth_mode not in ("api_key", "none"):
             raise HTTPException(422, "invalid text protocol or auth_mode")
         endpoint = connection.get("endpoint")
@@ -172,12 +235,14 @@ def build_http_app(settings: dict[str, Any]) -> Any:
             api_key=key if auth_mode == "api_key" else None, input_token_limit=limit_in,
             output_token_limit=limit_out, protocol_options=options,
         )
-        return build_managed_context(model_connection, system=system, streaming=streaming, remaining_ms=remaining_ms)
+        return build_managed_context(model_connection, system=system, streaming=streaming, remaining_ms=remaining_ms,
+                                     tool_chat=tool_chat, gateway=payload.get("gateway"), gateway_url=gateway_url)
 
 
     @app.post("/runs")
     async def runs(payload: dict[str, Any]) -> Any:
         request = _parse_run_input(payload)
+        check_available(request)
         if admission.locked():
             raise HTTPException(status_code=429, detail="max active runs reached")
         async with admission:
@@ -190,6 +255,7 @@ def build_http_app(settings: dict[str, Any]) -> Any:
     @app.post("/runs/stream")
     async def runs_stream(payload: dict[str, Any]) -> Any:
         request = _parse_run_input(payload)
+        check_available(request)
         if admission.locked():
             raise HTTPException(status_code=429, detail="max active runs reached")
 
@@ -207,7 +273,9 @@ def build_http_app(settings: dict[str, Any]) -> Any:
                     # 先生成 JSON 再拼接 SSE，兼容 Python 3.10/3.11 的 f-string 语法。
                     data = _json.dumps({
                         'run_id': event.run_id, 'seq': event.seq, 'kind': event.kind.value,
-                        'step': event.step, 'data': event.data,
+                        'step': event.step, 'data': {key: event.data[key]
+                            for key in EVENT_FIELDS[event.kind.value]
+                            if key in event.data and not (managed and key == "name")},
                     }, ensure_ascii=False, default=str)
                     yield f"data: {data}\n\n"
 
@@ -233,6 +301,7 @@ def build_http_app(settings: dict[str, Any]) -> Any:
             "workflows": sorted(runner.workflows),
             "fallback_owner": runner.fallback_owner,
             "max_active_runs": max_active,
+            **({"tool_chat_versions": [TOOL_VERSION], "tool_chat_protocols": ["openai_chat"]} if managed else {}),
         })
 
     @app.post("/runs/cancel/{run_id}")

@@ -152,7 +152,15 @@ async def run_agent(
     messages.extend(dict(item) for item in history)
     messages.append({"role": "user", "content": user_message})
 
+    policy = ctx.managed_chat.tool_chat if ctx.managed_chat is not None else None
+    if policy and not ctx.budget.model_available():
+        raise FlowAgentCoreError(ErrorCode.MODEL_BUDGET_EXCEEDED, "model budget exhausted")
     schemas = _tool_schemas(await await_capability(ctx, registry.list()))
+    if policy:
+        ctx.diagnostics["tool_aliases"] = [schema["function"]["name"] for schema in schemas]
+        if policy["policy"] == "required" and not schemas:
+            raise FlowAgentCoreError(ErrorCode.AUTHORIZATION_DENIED, "tool_not_allowed",
+                                     upstream_code="tool_not_allowed")
     executor = ToolExecutor(registry, schemas, duplicate_guard=duplicate_guard)
     traced_ids: set[str] = set()
     rounds = 0
@@ -161,7 +169,8 @@ async def run_agent(
         ctx.check_cancel()
         ctx.step = f"agent-round-{rounds}"
         ctx.emit(EventKind.STEP_STARTED, {"round": rounds})
-        rounds += 1
+        summary = bool(policy and rounds >= policy["max_rounds"])
+        active_schemas = [] if summary else schemas
 
         # ---- 一次模型请求（含单轮恢复）----
         try:
@@ -169,12 +178,13 @@ async def run_agent(
         except BudgetExceeded as exc:
             raise FlowAgentCoreError(
                 ErrorCode.MODEL_BUDGET_EXCEEDED, str(exc)) from exc
-        _ensure_context_budget(ctx, messages, schemas)
+        _ensure_context_budget(ctx, messages, active_schemas)
         completed = None
         retried = False
         while True:
             try:
-                completed = await _consume_stream(ctx, messages, schemas, limits)
+                call_limits = {"timeout_ms": ctx.budget.remaining_main_ms()} if policy else limits
+                completed = await _consume_stream(ctx, messages, active_schemas, call_limits)
                 if _invalid_response(completed):
                     # 无效/空响应在未执行任何工具时同样享有一次重发（§3.3）。
                     raise FlowAgentCoreError(
@@ -186,12 +196,17 @@ async def run_agent(
                     raise
                 if exc.code not in _RECOVERABLE_CODES:
                     raise
+                # 托管工具响应损坏、没有重试余额或上游明确拒绝时不重放决策。
+                if policy and (exc.code == ErrorCode.MODEL_INVALID_RESPONSE or not ctx.budget.model_available()
+                               or exc.upstream_code in ("invalid_request_error", "upstream_http_400",
+                                                        "upstream_http_404", "upstream_http_422")):
+                    raise
                 # 单轮恢复：未发布正文且该响应未执行任何工具，重发一次。
                 retried = True
                 ctx.usage.model_retries += 1
                 logger.warning(
                     "model_round_retry run_id=%s round=%s code=%s",
-                    ctx.run_id, rounds - 1, exc.code.value,
+                    ctx.run_id, rounds, exc.code.value,
                 )
                 try:
                     await ctx.budget.reserve_model()
@@ -201,11 +216,25 @@ async def run_agent(
                 continue
             break
 
+        if not summary:
+            rounds += 1
+        if policy:
+            ctx.diagnostics["tool_rounds"] = rounds
+            ctx.diagnostics["managed_model"] = {
+                "actual_model": completed.actual_model, "finish_reason": completed.finish_reason,
+                "raw_finish_reason": completed.raw_finish_reason, "truncated": False,
+            }
         tool_calls = completed.tool_calls or []
         if not tool_calls:
             text = (completed.text or "").strip()
-            ctx.emit(EventKind.STEP_FINISHED, {"round": rounds - 1, "published": True})
+            ctx.emit(EventKind.STEP_FINISHED, {"round": rounds if summary else rounds - 1, "published": not policy})
             return AgentOutcome(text=text, rounds=rounds)
+        if policy:
+            if summary or not active_schemas:
+                raise FlowAgentCoreError(ErrorCode.AUTHORIZATION_DENIED, "tool_not_allowed",
+                                         upstream_code="tool_not_allowed")
+            if not ctx.budget.model_available():
+                raise FlowAgentCoreError(ErrorCode.MODEL_BUDGET_EXCEEDED, "no model request left for summary")
 
         # 不能关联工具响应的 ID 属于协议损坏，不发送孤立 tool 消息。
         ids = [call.get("id") for call in tool_calls if isinstance(call, dict)]
@@ -228,6 +257,8 @@ async def run_agent(
         terminal = await executor.execute(ctx, tool_calls, messages)
         if terminal is not None:
             return AgentOutcome(terminal=terminal, rounds=rounds)
+        if policy:
+            ctx.emit(EventKind.STEP_FINISHED, {"round": rounds - 1, "published": False})
 
 
 def _invalid_response(completed: Any) -> bool:
@@ -275,7 +306,7 @@ async def _consume_stream(
         async for event in stream:
             if event.kind == "completed":
                 completed = event
-            elif managed and event.kind == "text_delta" and event.text:
+            elif managed and managed.live_text and event.kind == "text_delta" and event.text:
                 # 实时正文沿用 Runner 的有界队列与取消检查。
                 await await_capability(ctx, ctx.emit_async(EventKind.TEXT_DELTA, {"text": event.text}))
     if completed is None:

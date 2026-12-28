@@ -8,7 +8,8 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from tests.test_managed_text_chat import CASES, envelope, managed, serve
+from flowagent.adapters.http import build_http_app
+from tests.test_managed_text_chat import CASES, CONFIG, envelope, managed, serve
 
 FIXTURE = Path(__file__).with_name("fixtures") / "gap_tool_chat_v1.json"
 
@@ -66,7 +67,9 @@ def test_gateway_alone_does_not_enable_tools(variant):
                  "annotations": {"readOnlyHint": True, "destructiveHint": False}}]}}
 
         async with serve(upstream) as base, httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=managed()), base_url="http://flow", trust_env=False
+            transport=httpx.ASGITransport(app=build_http_app({
+                "config_path": CONFIG, "gateway_url": base + "/mcp/gateway",
+            })), base_url="http://flow", trust_env=False
         ) as client:
             body = envelope(CASES[0], base) | contracts()[variant]
             body["gateway"] = {"url": base + "/mcp/gateway", "tools": ["read_snapshot"], "token": "test-only"}

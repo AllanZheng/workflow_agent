@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from typing import Any
+import uuid
 
 from flowagent.clients.mcp import McpServerConfig, McpSession
 from flowagent.clients.model import ManagedTextModel, OpenAICompatibleModel
@@ -131,8 +132,27 @@ def build_runner(
     )
 
 
-def build_managed_context(connection, *, system, streaming, remaining_ms) -> RunContext:
-    # 托管模式仅有一次模型调用，整段时限给主阶段，恢复由平台负责。
+def build_managed_context(connection, *, system, streaming, remaining_ms, tool_chat=None,
+                          gateway=None, gateway_url=None) -> RunContext:
+    """工具模式仍归平台托管。模型、授权、资源和同一个剩余时限均只属于当前请求。"""
+    if tool_chat is not None:
+        from flowagent.clients.gap_gateway import GapGateway
+        from flowagent.clients.managed_tool_model import ManagedToolModel
+
+        run_id = uuid.uuid4().hex
+        budget = Budget(model_total=tool_chat["model_total"], mcp_total=tool_chat["tool_total"],
+                        deadline_ms=remaining_ms, main_deadline_ms=remaining_ms, fallback_timeout_ms=0,
+                        reserve_fallback=False)
+        tools = (GapGateway(gateway, tool_chat["aliases"], run_id=run_id, trusted_url=gateway_url)
+                 if gateway and tool_chat["aliases"] and tool_chat["tool_total"] else None)
+        model = ManagedToolModel(connection, streaming=streaming, run_id=run_id)
+        ctx = RunContext(run_id=run_id, model=model, tools=tools, budget=budget,
+                         managed_chat=ManagedChat(system, streaming, tool_chat))
+        ctx.closers.append(model.aclose)
+        if tools is not None:
+            ctx.closers.append(tools.aclose)
+        return ctx
+    # 旧文本模式只允许一次请求。
     budget = Budget(model_total=1, mcp_total=0, deadline_ms=remaining_ms,
                     main_deadline_ms=remaining_ms, fallback_timeout_ms=0, reserve_fallback=False)
     return RunContext(model=ManagedTextModel(connection), budget=budget,

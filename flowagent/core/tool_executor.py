@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import secrets
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from .agent import ToolRegistry
 
 LOG = logging.getLogger("flowagent.agent")
+TOOL_RESULT_CHARS = 12_000
 
 
 @dataclass
@@ -49,6 +51,18 @@ def _tool_content(result: ToolResultData) -> str:
     return f"{prefix} {result.message or result.error_code or result.status}"
 
 
+def has_evidence(value) -> bool:
+    """常用空集合和失败封装不算命中，数值零仍是有效数据。"""
+    if not isinstance(value, dict) or not value or value.get("ok") is False or value.get("error"):
+        return False
+    for key in ("data", "items", "rows", "results", "records", "hits", "documents", "value"):
+        if key in value:
+            item = value[key]
+            if item is None or item == [] or item == {} or (isinstance(item, str) and not item.strip()):
+                return False
+    return True
+
+
 class ToolExecutor:
     """在一次运行内复用编译后的目录、缓存与重复守卫。"""
 
@@ -57,6 +71,7 @@ class ToolExecutor:
         self.registry = registry
         self.duplicate_guard = duplicate_guard
         self._seen: set[str] = set()
+        self._progress: dict[str, tuple[bytes, int]] = {}
         self._validators = {}
         for schema in schemas:
             fn = schema["function"]
@@ -107,8 +122,34 @@ class ToolExecutor:
                     raise FlowAgentCoreError(ErrorCode.DUPLICATE_TOOL_CALL, "duplicate effective call")
                 keys.add(key)
             prepared.append(item)
+        for item in prepared:
+            self._check_progress(item)
         self._seen.update(keys)
         return prepared
+
+    def _check_progress(self, item):
+        """同一授权目录与规范参数连续返回相同数据时，不发出第三次重复读取。"""
+        if self.registry.traced and self._progress.get(item.key(), (None, 0))[1] >= 2:
+            raise FlowAgentCoreError(ErrorCode.DUPLICATE_TOOL_CALL, "unchanged_tool_result")
+
+    def _traced_content(self, item, result):
+        """比较未截断结果的稳定摘要，给模型的内容则有界且带可信来源。"""
+        raw = json.dumps(result.value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(raw.encode("utf-8")).digest()
+        key = item.key()
+        previous, count = self._progress.get(key, (None, 0))
+        self._progress[key] = (digest, count + 1 if digest == previous else 1)
+        if not has_evidence(result.value):
+            result.status = "empty"
+            return None, "[TOOL EMPTY] 本次没有命中资料，不能编造数据或来源。"
+        source = "src_" + item.call_ref
+        if len(raw) > TOOL_RESULT_CHARS:
+            # 先保留短字段，不能让一个超长正文挤掉后面的数值、单位和记录 ID。
+            fields = [(k, json.dumps(v, ensure_ascii=False, separators=(",", ":"))) for k, v in result.value.items()]
+            fields.sort(key=lambda pair: len(pair[0]) + len(pair[1]))
+            prefix = ", ".join(f"{json.dumps(k, ensure_ascii=False)}:{v}" for k, v in fields)
+            raw = "{" + prefix[:TOOL_RESULT_CHARS] + "…(truncated)"
+        return source, f"[{source}] {raw}"
 
     def _record(self, ctx: RunContext, item: _Item, result: ToolResultData, source_ref=None):
         """保留原有规范名供业务知识状态判定，回执另存两个不同 ID。"""
@@ -199,6 +240,7 @@ class ToolExecutor:
         async with self._reserved(ctx, batch):
             for item in batch:
                 ctx.check_cancel()
+                self._check_progress(item)
                 local = self.registry.local.get(item.name)
                 terminal = local and local.terminal
                 if terminal:
@@ -209,8 +251,11 @@ class ToolExecutor:
                     if item.dispatched:
                         self._record(ctx, item, ToolResultData.unknown("unknown"))
                     raise
-                self._record(ctx, item, result)
-                if item.call_ref and result.status != "success":
+                source = content = None
+                if item.call_ref and result.status == "success":
+                    source, content = self._traced_content(item, result)
+                self._record(ctx, item, result, source)
+                if item.call_ref and result.status not in ("success", "empty"):
                     if result.error_code == "tool_not_allowed":
                         raise FlowAgentCoreError(ErrorCode.AUTHORIZATION_DENIED, "tool_not_allowed",
                                                  upstream_code="tool_not_allowed")
@@ -222,5 +267,6 @@ class ToolExecutor:
                     ctx.emit(EventKind.STEP_FINISHED, {"terminal_tool": item.name,
                                                        "status": result.terminal.status.value})
                     return result.terminal
-                messages.append({"role": "tool", "tool_call_id": item.model_id, "content": _tool_content(result)})
+                messages.append({"role": "tool", "tool_call_id": item.model_id,
+                                 "content": content if content is not None else _tool_content(result)})
         return None

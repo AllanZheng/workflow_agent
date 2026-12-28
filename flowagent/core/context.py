@@ -201,6 +201,12 @@ class Budget:
 class ManagedChat:
     system: str
     streaming: bool
+    tool_chat: dict | None = None
+
+    @property
+    def live_text(self) -> bool:
+        """旧文本流逐段透传；工具模式在来源校验完成前只展示进度。"""
+        return self.streaming and self.tool_chat is None
 
 
 class RunContext:

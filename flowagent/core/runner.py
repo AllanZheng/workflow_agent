@@ -240,10 +240,13 @@ class Runner:
             result.usage = ctx.usage
             if ctx.managed_chat is not None:
                 result.managed_text = {**(result.managed_text or {}), "correlation_id": request.correlation_id}
+                if ctx.managed_chat.tool_chat is not None:
+                    self._attach_tool_receipts(ctx, result)
             # 已验证正文在背压期间仍占用执行号，并持续竞争取消与总时限。
             try:
-                # 托管流已经从上游逐段发布，终态只发送一次。
-                for start in range(0, len(result.reply) if ctx.managed_chat is None else 0, 2048):
+                # 只有旧文本流已逐段发布，工具聊天和原生路径都在最后分块。
+                already_sent = ctx.managed_chat is not None and ctx.managed_chat.live_text
+                for start in range(0, 0 if already_sent else len(result.reply), 2048):
                     await self._emit_until_stopped(ctx, EventKind.TEXT_DELTA,
                                                    {"text": result.reply[start:start + 2048]})
                 ctx.check_cancel()
@@ -260,6 +263,24 @@ class Runner:
             async with self._active_lock:
                 if self._active.get(ctx.run_id) is ctx:
                     self._active.pop(ctx.run_id, None)
+
+    @staticmethod
+    def _attach_tool_receipts(ctx: RunContext, result: RunResult) -> None:
+        """同步、流式和故障路径统一从已派发证据构造回执，不从模型文本推断。"""
+        policy = ctx.managed_chat.tool_chat
+        result.execution_path = "workflow"
+        result.tool_chat = {**policy, "aliases": ctx.diagnostics.get("tool_aliases", []),
+                            "rounds": ctx.diagnostics.get("tool_rounds", 0)}
+        result.tool_calls = [
+            {"alias": row["name"], "call_ref": row["call_ref"], "status": row["status"],
+             "source_ref": row["source_ref"]}
+            for row in ctx.evidence.get("tool_calls", []) if row["dispatched"] and row["call_ref"]
+        ]
+        if policy.get("skill") and ctx.usage.model_requests:
+            result.skill_receipts = [{"skill_version_id": policy["skill"]["version_id"], "status": "injected"}]
+        if not result.error or not result.error.model_event:
+            result.managed_text.update(ctx.diagnostics.get("managed_model", {}))
+        result.managed_text["exited"] = ctx.diagnostics.get("managed_cleanup_complete") is True
 
     async def _emit_until_stopped(self, ctx: RunContext, kind: EventKind, data: dict[str, Any]) -> None:
         """发送遇到背压时竞争取消和总时限，不占用已预留的主阶段窗口。"""
@@ -447,7 +468,7 @@ class Runner:
                     "finish_reason": event.finish_reason if event else None,
                     "raw_finish_reason": event.raw_finish_reason if event else None,
                     "actual_model": event.actual_model if event else None,
-                    "truncated": False,
+                    "truncated": bool(event and event.raw_finish_reason in ("length", "max_tokens", "MAX_TOKENS")),
                 },
             )
         if ctx.budget.fallback_window_ms() <= 0:
