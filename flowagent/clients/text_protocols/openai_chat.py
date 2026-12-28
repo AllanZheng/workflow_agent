@@ -11,13 +11,17 @@ class OpenAIChat(Protocol):
         return "chat/completions"
 
     def body(self, request, streaming):
-        conn = request.connection
-        # 兼容端按版本只发送一个输出字段，避免上游拒绝重复参数。
-        field = conn.protocol_options.get("output_token_field", "max_tokens")
-        role = conn.protocol_options.get("system_role", "system")
+        """旧文本消息和托管工具消息共用连接选项。"""
         messages = request.messages()
         if request.system:
-            messages.insert(0, {"role": role, "content": request.system})
+            messages.insert(0, {"role": "system", "content": request.system})
+        return self.message_body(request.connection, messages, streaming)
+
+    def message_body(self, conn, messages, streaming):
+        """保留 assistant/tool 原始字段，只投影已验证的系统角色与输出参数。"""
+        field = conn.protocol_options.get("output_token_field", "max_tokens")
+        role = conn.protocol_options.get("system_role", "system")
+        messages = [{**m, "role": role} if m.get("role") == "system" else m for m in messages]
         body = {"model": conn.model, "messages": messages, "stream": streaming, field: conn.output_token_limit}
         # 与工作台直连协议一致，避免推理占完兼容端的正文额度。
         if conn.protocol_options.get("reasoning_effort") == "none":
