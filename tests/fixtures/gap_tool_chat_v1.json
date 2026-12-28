@@ -1,0 +1,33 @@
+{
+  "legacy": {"workflow": "chat", "inputs": {"message": "请查询 S-42"}},
+  "auto": {
+    "tool_chat": {
+      "version": "gap-tool-chat-v1", "policy": "auto", "aliases": ["read_snapshot"],
+      "max_rounds": 2, "model_total": 3, "tool_total": 2
+    }
+  },
+  "required": {
+    "tool_chat": {
+      "version": "gap-tool-chat-v1", "policy": "required", "aliases": ["read_snapshot"],
+      "max_rounds": 2, "model_total": 3, "tool_total": 2,
+      "skill": {
+        "version_id": "43000000-0000-4000-8000-000000000001",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  },
+  "result": {
+    "execution_path": "workflow", "status": "completed", "reply": "S-42 的当前值为 83。[src_c1]",
+    "usage": {"model_requests": 2, "mcp_attempts": 1},
+    "tool_chat": {
+      "version": "gap-tool-chat-v1", "policy": "required", "aliases": ["read_snapshot"],
+      "max_rounds": 2, "rounds": 2,
+      "skill": {
+        "version_id": "43000000-0000-4000-8000-000000000001",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "skill_receipts": [{"skill_version_id": "43000000-0000-4000-8000-000000000001", "status": "injected"}],
+    "tool_calls": [{"call_ref": "c1", "alias": "read_snapshot", "status": "success", "source_ref": "src_c1"}]
+  }
+}
