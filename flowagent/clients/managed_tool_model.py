@@ -33,6 +33,8 @@ class _Turn:
         fn = json_object(part.get("function", {}))
         slot = self.calls.setdefault(index, {"id": None, "name": None, "arguments": ""})
         key, name, fragment = part.get("id"), fn.get("name"), fn.get("arguments", "")
+        if full and (not key or not name or not fragment):
+            raise ValueError("incomplete_tool_snapshot")
         for field, value in (("id", key), ("name", name)):
             if value is not None:
                 if not isinstance(value, str) or not value.strip() or slot[field] not in (None, value):
@@ -62,12 +64,16 @@ class _Turn:
             raise ValueError("invalid_choice_count")
         choice = json_object(choices[0])
         full = not streaming or "message" in choice
-        if choice.get("index", 0) != 0 or ("message" in choice and "delta" in choice):
+        index = choice.get("index", 0)
+        if type(index) is not int or index != 0 or ("message" in choice and "delta" in choice):
             raise ValueError("ambiguous_choice")
         message = json_object(choice.get("message") if full else choice.get("delta", {}))
         finish = choice.get("finish_reason")
         if finish is not None and finish not in ("tool_calls", "stop"):
             self.finish = finish if isinstance(finish, str) else None
+            if streaming and self.finish:
+                # 结束原因已使本轮不可提交，仍允许收齐独立的用量尾包。
+                return
             raise ValueError("invalid_finish_reason")
         if self.finish is not None and finish != self.finish:
             raise ValueError("conflicting_finish")
@@ -81,6 +87,8 @@ class _Turn:
             else:
                 self.text.append(text)
         calls = message.get("tool_calls")
+        if full and self.calls and not calls:
+            raise ValueError("missing_tool_snapshot")
         if calls is not None:
             if not isinstance(calls, list):
                 raise ValueError("invalid_tool_calls")
@@ -185,6 +193,8 @@ class ManagedToolModel:
                     raise _upstream_failure(await protocol.http_error(response), turn)
                 if streaming:
                     async for event, raw in sse_frames(response):
+                        if event == "error" and raw == "[DONE]":
+                            raise ValueError("error_marker")
                         if raw == "[DONE]":
                             break
                         data = strict_object(raw)

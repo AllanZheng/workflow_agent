@@ -133,6 +133,10 @@ async def test_complete_tail_snapshot_can_repeat_once_or_more(field):
     [packet([call()], finish="tool_calls"), packet([call(key="changed")], finish="tool_calls"), "[DONE]"],
     [packet([call()]), packet([call(name="changed")], finish="tool_calls"), "[DONE]"],
     [packet([call()]), packet([call(arguments='{"q":2}')], finish="tool_calls"), "[DONE]"],
+    [packet([call()]), packet(field="message", finish="tool_calls"), "[DONE]"],
+    [packet([call()]), packet([call(key=None)], field="message", finish="tool_calls"), "[DONE]"],
+    [packet([call()]), packet([call(name=None)], field="message", finish="tool_calls"), "[DONE]"],
+    [{"choices": [{"index": False, "delta": {"tool_calls": [call()]}, "finish_reason": "tool_calls"}]}, "[DONE]"],
     [packet([call(arguments="[1]")], finish="tool_calls"), "[DONE]"],
     [packet([call(arguments='{"q":')], finish="tool_calls"), "[DONE]"],
     [packet([call(arguments='{"q":1,"q":2}')], finish="tool_calls"), "[DONE]"],
@@ -169,3 +173,48 @@ async def test_duplicate_finish_reason_is_not_accepted():
         assert caught.value.code is ErrorCode.MODEL_INVALID_RESPONSE
     finally:
         await endpoint.aclose()
+
+
+async def test_error_event_with_terminal_marker_is_not_success():
+    """显式错误事件优先于帧内容中的结束标记。"""
+    data = frame(packet([call()], finish="tool_calls")) + "event: error\ndata: [DONE]\n\n"
+    endpoint = model(lambda _: httpx.Response(200, text=data))
+    try:
+        with pytest.raises(FlowAgentCoreError):
+            _ = [event async for event in endpoint.stream(MESSAGES, TOOLS, {})]
+    finally:
+        await endpoint.aclose()
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_unusable_answer_still_accounts_for_consumed_tokens(streaming):
+    """拒绝截断内容仍须累计上游用量，下一次调用不覆盖。"""
+    from flowagent.core.context import RunContext, default_budget
+
+    def respond(request):
+        """为两种协议模式各生成明确记录过 token 的无效输出。"""
+        data = packet(text="不完整", finish="length", field="delta" if streaming else "message")
+        data["usage"] = {"prompt_tokens": 12, "completion_tokens": 3}
+        return (httpx.Response(200, text=frame(data) + frame("[DONE]")) if streaming
+                else httpx.Response(200, json=data))
+
+    endpoint = model(respond, stream=streaming)
+    ctx = RunContext(model=endpoint, budget=default_budget())
+    try:
+        for _ in range(2):
+            with pytest.raises(FlowAgentCoreError):
+                if streaming:
+                    _ = [event async for event in ctx.stream_model(MESSAGES, TOOLS, {})]
+                else:
+                    await ctx.complete_model(MESSAGES, TOOLS, {})
+        assert (ctx.usage.model_requests, ctx.usage.tokens_in, ctx.usage.tokens_out) == (2, 24, 6)
+    finally:
+        await endpoint.aclose()
+
+
+async def test_usage_tail_is_kept_after_length():
+    """截断后仍要计入单独发送的用量帧。"""
+    with pytest.raises(FlowAgentCoreError) as raised:
+        await stream_packets([packet(text="截断", finish="length"),
+                              {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 3}}, "[DONE]"])
+    assert raised.value.model_event.usage == {"input_tokens": 12, "output_tokens": 3}

@@ -301,6 +301,17 @@ class Tools(Protocol):
 
 
 @runtime_checkable
+class TracedTools(Protocol):
+    """带派发凭据的工具目录，和原生 Tools 在装配时择一使用。"""
+
+    def list(self) -> Awaitable[list[ToolCallSpec]]: ...
+
+    def allows(self, name: str) -> bool: ...
+
+    def call_traced(self, name: str, arguments: dict[str, Any], call_ref: str) -> Awaitable[ToolResultData]: ...
+
+
+@runtime_checkable
 class Skills(Protocol):
     """Skill 能力：catalog 目录；load 正文（固定版本；目录不算使用）。"""
 

@@ -19,11 +19,13 @@ from typing import Any, Callable
 
 from flowagent.core.contracts import (
     EventKind,
+    FlowAgentCoreError,
     Model,
     RunEvent,
     Skills,
     ToolResultData,
     Tools,
+    TracedTools,
     Usage,
 )
 
@@ -166,11 +168,25 @@ class Budget:
             self.model_spent += 1
 
     async def reserve_tool(self) -> None:
+        """固定工作流沿用一次预占，与批次复用同一账本。"""
+        await self.reserve_batch(1)
+
+    async def reserve_batch(self, count: int) -> None:
+        """额度不足时整批拒绝，锁内不进行网络请求。"""
+        if type(count) is not int or count < 0:
+            raise ValueError("invalid_tool_count")
         async with self._lock:
-            if self.mcp_spent >= self._mcp_cap():
+            if self.mcp_spent + count > self._mcp_cap():
                 raise BudgetExceeded(f"mcp budget: spent={self.mcp_spent} cap={self._mcp_cap()} path={self._path}",
                                      resource="tool")
-            self.mcp_spent += 1
+            self.mcp_spent += count
+
+    async def release_undispatched(self, count: int) -> None:
+        """仅由整批执行的 finally 退还明确未开始的项目。"""
+        async with self._lock:
+            if type(count) is not int or not 0 <= count <= self.mcp_spent:
+                raise ValueError("invalid_tool_refund")
+            self.mcp_spent -= count
 
     def model_available(self, *, fallback: bool = False) -> bool:
         cap = self._fallback_model_cap() if fallback else self._model_cap()
@@ -194,7 +210,7 @@ class RunContext:
         self,
         *,
         model: Model,
-        tools: Tools | None = None,
+        tools: Tools | TracedTools | None = None,
         skills: Skills | None = None,
         budget: Budget,
         managed_chat: ManagedChat | None = None,
@@ -245,6 +261,10 @@ class RunContext:
         token = native_request_usage.set(self.usage) if native and self.model_request_evidence is None else None
         try:
             event = await await_capability(self, dispatch())
+        except FlowAgentCoreError as exc:
+            if exc.model_event is not None:
+                self._record_model_tokens(exc.model_event)
+            raise
         finally:
             if token is not None:
                 native_request_usage.reset(token)
@@ -278,6 +298,10 @@ class RunContext:
                 token = native_request_usage.set(self.usage) if native_observed else None
                 try:
                     event = await await_capability(self, next_event(), fallback=fallback)
+                except FlowAgentCoreError as exc:
+                    if exc.model_event is not None:
+                        self._record_model_tokens(exc.model_event)
+                    raise
                 except StopAsyncIteration:
                     return
                 finally:
@@ -380,13 +404,17 @@ class RunContext:
     def record_tool(
         self, name: str, arguments: dict[str, Any], result: ToolResultData, *,
         remote: bool = True, remote_name: str | None = None,
+        model_call_id: str | None = None, call_ref: str | None = None,
+        source_ref: str | None = None, dispatched: bool = True,
     ) -> None:
+        """区分模型配对号、受信派发号与来源，不保存托管工具的原始参数或正文。"""
         self.evidence.setdefault("tool_calls", []).append({
             "name": name, "remote_name": remote_name or name,
-            "arguments": arguments, "status": result.status,
+            "model_call_id": model_call_id, "call_ref": call_ref, "source_ref": source_ref,
+            "dispatched": dispatched, "arguments": {} if call_ref else arguments, "status": result.status,
             "error_code": result.error_code, "remote": remote,
             # 结果值入证据（知识状态/引用过滤依据；有界截断防超长材料）。
-            "result_value": _bounded(result.value),
+            "result_value": None if call_ref else _bounded(result.value),
         })
 
 
@@ -480,7 +508,8 @@ async def await_capability(ctx: RunContext, awaitable: Any, *, fallback: bool = 
             ctx._children.difference_update(pending)
 
 
-async def await_remote_tool(ctx: RunContext, call: Callable[[], Any]) -> Any:
+async def await_remote_tool(ctx: RunContext, call: Callable[[], Any], *,
+                            on_dispatch: Callable[[], None] | None = None) -> Any:
     """在实际调度时记录工具尝试；超时/取消后远端结果不能推断。"""
     from flowagent.core.contracts import ErrorCode, FlowAgentCoreError
     started = False
@@ -490,6 +519,8 @@ async def await_remote_tool(ctx: RunContext, call: Callable[[], Any]) -> Any:
         ctx.check_cancel()
         if ctx.budget.remaining_main_ms() <= 0:
             raise _deadline_error(ctx)
+        if on_dispatch is not None:
+            on_dispatch()
         started = True
         ctx.usage.mcp_attempts += 1
         return await call()
