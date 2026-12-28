@@ -12,7 +12,7 @@ import httpx
 
 from flowagent.core.contracts import ErrorCode, FlowAgentCoreError, ToolCallSpec, ToolResultData
 from flowagent.core.diagnostics import safe_stack
-from flowagent.core.tool_schema import compile_schema
+from flowagent.core.tool_schema import compile_schema, strict_object
 
 LOG = logging.getLogger(__name__)
 DEFAULT_GATEWAY = "http://mcp:10621/mcp/gateway"
@@ -28,7 +28,7 @@ def validate_aliases(items) -> list[str]:
 
 
 def validate_gateway(gateway: dict, trusted_url: str | None = None) -> None:
-    """可信部署可锁定唯一入口。缺省仅接受内置容器地址或本机的聊天网关。"""
+    """服务端固定唯一聊天入口，缺省使用标准 GAP 容器地址。"""
     if not isinstance(gateway, dict) or set(gateway) != {"url", "token", "tools"}:
         raise ValueError("invalid_gateway")
     url, token = gateway["url"], gateway["token"]
@@ -38,13 +38,7 @@ def validate_gateway(gateway: dict, trusted_url: str | None = None) -> None:
     if (target.scheme not in ("http", "https") or not target.hostname or target.port == 0
             or target.username is not None or target.query or target.fragment or any(c.isspace() for c in url)):
         raise ValueError("invalid_gateway")
-    if trusted_url is not None:
-        allowed = url == trusted_url
-    else:
-        allowed = url == DEFAULT_GATEWAY or (
-            target.hostname in {"127.0.0.1", "::1", "localhost"} and target.path == "/mcp/gateway"
-        )
-    if not allowed:
+    if url != (trusted_url if trusted_url is not None else DEFAULT_GATEWAY):
         raise ValueError("untrusted_gateway")
     validate_aliases(gateway["tools"])
 
@@ -95,7 +89,7 @@ class GapGateway:
                 if response.status_code in (401, 403):
                     raise _Failure("tool_not_allowed")
                 raise _Failure("gateway_http_error", unknown=response.status_code >= 500 or response.status_code == 408)
-            data = response.json()
+            data = strict_object(response.content)
             if not isinstance(data, dict) or data.get("jsonrpc") != "2.0" or data.get("id") != rpc_id:
                 raise _Failure("gateway_mismatched_response", unknown=True)
             if "error" in data:
@@ -114,7 +108,7 @@ class GapGateway:
             if method == "tools/call" and not isinstance(result.get("structuredContent"), dict):
                 raise _Failure("gateway_invalid_response", unknown=True)
             return result
-        except (httpx.HTTPError, ValueError, _Failure) as exc:
+        except (httpx.HTTPError, ValueError, RecursionError, _Failure) as exc:
             failure = exc if isinstance(exc, _Failure) else _Failure(
                 "gateway_transport_error" if isinstance(exc, httpx.HTTPError) else "gateway_invalid_response",
                 unknown=not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)),

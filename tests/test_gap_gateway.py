@@ -68,6 +68,8 @@ async def test_only_exact_readonly_intersection_and_paired_meta():
     [spec(schema={"type": "object", "$ref": "https://invalid.example/private"})],
     [spec(schema={"$schema": "http://untrusted.invalid/other"})],
     [spec(schema={"properties": {"x": {"$dynamicRef": "file:///private"}}})],
+    [spec(schema={"properties": {"x": {"$ref": "#/$defs/missing"}}})],
+    [spec(schema={"properties": {"x": {"$schema": "http://unknown.invalid"}}})],
     [{"name": ALIAS, "annotations": {"readOnlyHint": True}}],
 ])
 async def test_bad_directory_cannot_dispatch(tools):
@@ -93,6 +95,7 @@ async def test_bad_directory_cannot_dispatch(tools):
     ("forbidden", "error"), ("redirect", "error"), ("rpc", "error"), ("business", "error"),
     ("mismatch", "unknown"), ("missing", "unknown"), ("broken", "unknown"), ("timeout", "unknown"),
     ("disconnect", "unknown"), ("server", "unknown"),
+    ("duplicate", "unknown"), ("nan", "unknown"),
 ])
 async def test_failures_do_not_retry_or_reflect_data(fault, status, caplog):
     """区分明确拒绝与失联，不能泄露令牌、上游正文或参数。"""
@@ -112,6 +115,11 @@ async def test_failures_do_not_retry_or_reflect_data(fault, status, caplog):
                                   text="private-raw", headers={"location": "http://elsewhere.invalid/"})
         if fault == "broken":
             return httpx.Response(200, content=b"{")
+        if fault in ("duplicate", "nan"):
+            data = '{"isError":true,"isError":false,"structuredContent":{}}' if fault == "duplicate" else (
+                '{"structuredContent":{"x":NaN}}')
+            return httpx.Response(200, text='{"jsonrpc":"2.0","id":"%s","result":%s}' % (
+                json.loads(request.content)["id"], data))
         if fault == "mismatch":
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": "other", "result": {}})
         if fault == "rpc":
@@ -167,3 +175,24 @@ async def test_concurrent_runs_and_cancellation_are_isolated():
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
     assert first.cancelled() and sorted(sent) == ["Bearer a", "Bearer b"]
+
+
+def test_trusted_gateway_is_selected_by_server_only():
+    """客户端不能把当前令牌转发给另一个本地服务。"""
+    from flowagent.clients.gap_gateway import validate_gateway
+
+    gateway = {"url": "http://127.0.0.1:19456/mcp/gateway", "token": "only-test", "tools": [ALIAS]}
+    with pytest.raises(ValueError):
+        validate_gateway(gateway)
+    validate_gateway(gateway, trusted_url=gateway["url"])
+    with pytest.raises(ValueError):
+        validate_gateway(gateway, trusted_url=URL)
+
+
+def test_local_reference_is_validated_without_network():
+    """合法文档内引用可继续约束原始参数类型。"""
+    from flowagent.core.tool_schema import compile_schema
+
+    schema = {"$defs": {"count": {"type": "integer"}}, "properties": {"n": {"$ref": "#/$defs/count"}}}
+    validator = compile_schema(schema)
+    assert validator.is_valid({"n": 1}) and not validator.is_valid({"n": "1"})
