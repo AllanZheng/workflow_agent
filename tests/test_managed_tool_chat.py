@@ -293,3 +293,41 @@ async def test_invalid_envelopes_are_rejected_before_network_io():
                 assert response.status_code == 422, changes.keys()
                 assert "test-model" not in response.text and "test-gateway" not in response.text
         assert not server.models and not server.lists and not server.calls
+
+
+async def test_secrets_are_never_echoed_in_structural_validation_errors():
+    """默认 FastAPI 验证异常也不能携带请求体中的凭据。"""
+    async with harness() as (server, client, body):
+        for path in ("/runs", "/runs/stream"):
+            response = await client.post(path, json=[body])
+            assert response.status_code == 422
+            assert "test-model" not in response.text and "test-gateway" not in response.text
+
+
+async def test_whitespace_key_is_invalid_before_directory_request():
+    """空白凭据不能触发目录调用或 HTTP 库重试。"""
+    async with harness() as (server, client, body):
+        body["model_connection"]["api_key"] = "   "
+        response = await client.post("/runs", json=body)
+        assert response.status_code == 422 and not server.lists and not server.models
+
+
+async def test_disconnect_keeps_only_dispatched_receipts():
+    """真实 TCP 断开时清理执行，在关联号上保留未知调用，不生成候选文本。"""
+    async with harness(tcp=True) as (server, client, body):
+        server.pause = "tool"
+        try:
+            async with client.stream("POST", "/runs/stream", json=body) as response:
+                assert response.status_code == 200
+                await asyncio.wait_for(server.at_gate.wait(), 3)
+            for _ in range(100):
+                result = (await client.get("/runs/by-correlation/test-run")).json()
+                if result["exited"]:
+                    break
+                await asyncio.sleep(0.02)
+            assert result["exited"] and result["status"] == "canceled" and not result["text"]
+            assert result["usage"]["model_requests"] == result["usage"]["mcp_attempts"] == 1
+            call, = result["tool_calls"]
+            assert call["status"] == "unknown" and call["call_ref"] == server.calls[0]["_meta"]["gap/toolCallId"]
+        finally:
+            server.release.set()

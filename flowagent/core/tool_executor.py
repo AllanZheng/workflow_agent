@@ -52,15 +52,20 @@ def _tool_content(result: ToolResultData) -> str:
 
 
 def has_evidence(value) -> bool:
-    """常用空集合和失败封装不算命中，数值零仍是有效数据。"""
-    if not isinstance(value, dict) or not value or value.get("ok") is False or value.get("error"):
-        return False
-    for key in ("data", "items", "rows", "results", "records", "hits", "documents", "value"):
-        if key in value:
-            item = value[key]
-            if item is None or item == [] or item == {} or (isinstance(item, str) and not item.strip()):
-                return False
-    return True
+    """空集合、失败封装和单纯 ACK 不算命中，数字零和布尔型业务值仍是有效数据。"""
+    containers = ("data", "items", "rows", "results", "records", "hits", "documents", "value", "result")
+    metadata = {"ok", "success", "found", "status", "message", "error", "count", "total", "cursor"}
+    while isinstance(value, dict):
+        if (not value or value.get("error") or any(value.get(k) is False for k in ("ok", "success", "found"))
+                or value.get("status") in ("error", "failed", "empty", "unknown", "not_found", "canceled")):
+            return False
+        for key in containers:
+            if key in value:
+                value = value[key]
+                break
+        else:
+            return any(k not in metadata and v not in (None, "", [], {}) for k, v in value.items())
+    return value is not None and value != [] and not (isinstance(value, str) and not value.strip())
 
 
 class ToolExecutor:

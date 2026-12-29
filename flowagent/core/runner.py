@@ -241,7 +241,7 @@ class Runner:
             if ctx.managed_chat is not None:
                 result.managed_text = {**(result.managed_text or {}), "correlation_id": request.correlation_id}
                 if ctx.managed_chat.tool_chat is not None:
-                    self._attach_tool_receipts(ctx, result)
+                    self.attach_tool_receipts(ctx, result)
             # 已验证正文在背压期间仍占用执行号，并持续竞争取消与总时限。
             try:
                 # 只有旧文本流已逐段发布，工具聊天和原生路径都在最后分块。
@@ -265,7 +265,7 @@ class Runner:
                     self._active.pop(ctx.run_id, None)
 
     @staticmethod
-    def _attach_tool_receipts(ctx: RunContext, result: RunResult) -> None:
+    def attach_tool_receipts(ctx: RunContext, result: RunResult) -> None:
         """同步、流式和故障路径统一从已派发证据构造回执，不从模型文本推断。"""
         policy = ctx.managed_chat.tool_chat
         result.execution_path = "workflow"

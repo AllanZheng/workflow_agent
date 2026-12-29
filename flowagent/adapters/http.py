@@ -22,7 +22,7 @@ from flowagent.app import build_managed_context, build_runner
 from flowagent.clients.text_protocols import TEXT_PROTOCOLS, TextConnection
 from flowagent.config import load_profile_config, request_model_source, select_profile
 from flowagent.core.context import RunContext
-from flowagent.core.contracts import RunInput
+from flowagent.core.contracts import RunInput, RunResult, Status
 
 
 TOOL_VERSION = "gap-tool-chat-v1"
@@ -71,6 +71,7 @@ def build_http_app(settings: dict[str, Any]) -> Any:
     """settings: {config_path, profile_name?, fallback_owner?}；返回 FastAPI 实例。"""
     try:
         from fastapi import FastAPI, HTTPException
+        from fastapi.exceptions import RequestValidationError
         from fastapi.responses import JSONResponse, StreamingResponse
     except ImportError as exc:  # pragma: no cover - api extra 未安装
         raise RuntimeError("fastapi not installed; install flowagent[api]") from exc
@@ -89,6 +90,11 @@ def build_http_app(settings: dict[str, Any]) -> Any:
     app = FastAPI(title="flowagent native", version="3")
     active = {}
     receipts = OrderedDict()
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request, _error):
+        """结构错误只回传稳定原因，防止框架将包含连接凭据的请求原样回显。"""
+        return JSONResponse({"detail": "invalid_envelope"}, status_code=422)
 
     def check_available(request):
         """同一关联号运行期间拒绝并发提交，保留旧客户端顺序复用的语义。"""
@@ -113,6 +119,13 @@ def build_http_app(settings: dict[str, Any]) -> Any:
             error = result.get("error") or {}
             # 传输层可能先断开，独立核验执行清理，不能把断连本身当作退出证明。
             exited = context.diagnostics.get("managed_cleanup_complete") is True
+            if not result and context.managed_chat.tool_chat is not None:
+                # 断流没有转交 run.finished，仍可从已清理的上下文核对真正派发的尝试。
+                interrupted = RunResult(context.run_id, Status.CANCELLED, usage=context.usage,
+                                        managed_text={"correlation_id": key})
+                runner.attach_tool_receipts(context, interrupted)
+                result = interrupted.to_public_dict()
+                result["status"] = "canceled" if exited else "unknown"
             receipts[key] = {
                 "native_id": context.run_id, "exited": exited,
                 "status": result.get("status", "canceled" if exited else "unknown"),
@@ -208,13 +221,8 @@ def build_http_app(settings: dict[str, Any]) -> Any:
             _ = url.port
         except ValueError:
             raise HTTPException(422, "invalid model endpoint") from None
-        if auth_mode == "api_key" and (not isinstance(key, str) or not key or "\r" in key or "\n" in key):
+        if auth_mode == "api_key" and (not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key)):
             raise HTTPException(422, "invalid API Key for managed connection")
-        if auth_mode == "api_key":
-            try:
-                key.encode("ascii")
-            except UnicodeError:
-                raise HTTPException(422, "invalid API Key for managed connection") from None
         limit_in, limit_out = connection.get("input_token_limit"), connection.get("output_token_limit")
         if any(type(value) is not int or value <= 0 for value in (limit_in, limit_out)):
             raise HTTPException(422, "managed chat requires positive token limits")

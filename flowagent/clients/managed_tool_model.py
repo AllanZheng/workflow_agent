@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 import httpx
@@ -53,7 +54,8 @@ class _Turn:
         """使用量尾包更新统计，拒绝混选、结束后追加和相互冲突的响应。"""
         reported = data.get("model")
         if reported is not None:
-            if not isinstance(reported, str) or self.model not in (None, reported):
+            if (not isinstance(reported, str) or not re.fullmatch(r"[\w./:@+-]{1,200}", reported)
+                    or self.model not in (None, reported)):
                 raise ValueError("conflicting_model")
             self.model = reported
         self.usage.update(usage_fields(data.get("usage"), "prompt_tokens", "completion_tokens", "total_tokens"))
@@ -70,7 +72,7 @@ class _Turn:
         message = json_object(choice.get("message") if full else choice.get("delta", {}))
         finish = choice.get("finish_reason")
         if finish is not None and finish not in ("tool_calls", "stop"):
-            self.finish = finish if isinstance(finish, str) else None
+            self.finish = finish if finish in ("length", "content_filter", "max_tokens", "refusal") else None
             if streaming and self.finish:
                 # 结束原因已使本轮不可提交，仍允许收齐独立的用量尾包。
                 return
@@ -174,6 +176,17 @@ class ManagedToolModel:
         """统一循环只收到一个 completed，工具轮草稿不发送给前端。"""
         yield await self._send(messages, tools, limits, streaming=self._streaming)
 
+    def _check_echo(self, turn):
+        """检测拼接后才完整出现的密钥，拒绝整条结果及可能含敏感值的元数据。"""
+        key = self.connection.api_key
+        if not key:
+            return
+        fields = [turn.model, turn.finish, "".join(turn.text)]
+        fields.extend(value for call in turn.calls.values() for value in call.values())
+        if any(value and (key == value or (len(key) >= 4 and key in value)) for value in fields):
+            turn.model = turn.finish = None
+            raise _upstream_failure("invalid_tool_stream", turn)
+
     async def _send(self, messages, tools, limits, *, streaming):
         """严格收齐结束标志，网络故障不在客户端重试。"""
         conn, protocol = self.connection, self._protocol
@@ -208,8 +221,10 @@ class ManagedToolModel:
                     if "error" in data:
                         raise _upstream_failure(upstream_error(data), turn)
                     turn.accept(data, streaming=False)
+                self._check_echo(turn)
                 return turn.complete()
         except (FlowAgentCoreError, httpx.HTTPError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+            self._check_echo(turn)
             if isinstance(exc, FlowAgentCoreError):
                 error = exc
             elif isinstance(exc, httpx.TimeoutException):

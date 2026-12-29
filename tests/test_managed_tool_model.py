@@ -218,3 +218,19 @@ async def test_usage_tail_is_kept_after_length():
         await stream_packets([packet(text="截断", finish="length"),
                               {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 3}}, "[DONE]"])
     assert raised.value.model_event.usage == {"input_tokens": 12, "output_tokens": 3}
+
+
+@pytest.mark.parametrize("field", ["model", "text", "finish"])
+async def test_response_cannot_echo_request_secrets(field, caplog):
+    """上游响应复述访问凭据时不允许进入完成事件和异常元数据。"""
+    message = packet(text="model-only" if field == "text" else "内容",
+                     finish="model-only" if field == "finish" else "stop", field="message")
+    if field == "model":
+        message["model"] = "model-only"
+    endpoint = model(lambda _: httpx.Response(200, json=message))
+    try:
+        with pytest.raises(FlowAgentCoreError) as raised:
+            await endpoint.complete(MESSAGES, TOOLS, {})
+        assert "model-only" not in str(raised.value.model_event) + str(raised.value) + caplog.text
+    finally:
+        await endpoint.aclose()

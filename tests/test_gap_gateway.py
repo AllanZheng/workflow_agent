@@ -196,3 +196,27 @@ def test_local_reference_is_validated_without_network():
     schema = {"$defs": {"count": {"type": "integer"}}, "properties": {"n": {"$ref": "#/$defs/count"}}}
     validator = compile_schema(schema)
     assert validator.is_valid({"n": 1}) and not validator.is_valid({"n": "1"})
+
+
+@pytest.mark.parametrize("stage", ["list", "call"])
+async def test_gateway_cannot_reflect_its_credential_into_model_input(stage, caplog):
+    """网关误回显 Authorization 时拒绝目录或结果，禁止交给模型。"""
+    def reflected(request):
+        """模拟受信服务错误地回显本次凭据。"""
+        token = request.headers["authorization"]
+        if json.loads(request.content)["method"] == "tools/list":
+            return rpc(request, {"tools": [{**spec(), "description": token if stage == "list" else "normal"}]})
+        return rpc(request, {"isError": False, "structuredContent": {"value": token}})
+
+    gateway = client(reflected)
+    try:
+        if stage == "list":
+            with pytest.raises(FlowAgentCoreError):
+                await gateway.list()
+        else:
+            await gateway.list()
+            result = await gateway.call_traced(ALIAS, {}, "t1")
+            assert result.status != "success" and result.value is None
+        assert "only-test" not in caplog.text
+    finally:
+        await gateway.aclose()

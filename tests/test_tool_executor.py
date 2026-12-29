@@ -258,3 +258,16 @@ async def test_main_deadline_is_checked_in_actual_skill_dispatch():
         await executor.execute_one(ctx, "load_skill", {"skill_id": "s1"})
     assert caught.value.code is ErrorCode.MAIN_DEADLINE_EXCEEDED
     assert not skills.load_calls and not ctx.budget.mcp_spent
+
+
+@pytest.mark.parametrize(("value", "valid"), [
+    ({"found": False}, False), ({"success": False, "message": "empty"}, False),
+    ({"data": {"rows": []}}, False), ({"ok": True}, False), ({"status": "failed"}, False),
+    ({"data": []}, False), ({"ok": True, "value": 0}, True),
+    ({"data": {"rows": [{"item": 0}]}}, True), ({"answer": False}, True),
+])
+async def test_usable_data_is_required_for_a_source(value, valid):
+    """空集合、失败封装和单纯确认不签发来源，真实的零值保留。"""
+    from flowagent.core.tool_executor import has_evidence
+
+    assert has_evidence(value) is valid

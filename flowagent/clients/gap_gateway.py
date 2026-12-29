@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -96,6 +97,9 @@ class GapGateway:
                 raise _Failure("gateway_rpc_error", unknown="result" in data or not isinstance(data["error"], dict))
             result = data.get("result")
             if not isinstance(result, dict):
+                raise _Failure("gateway_invalid_response", unknown=True)
+            token = self._client.headers["Authorization"].removeprefix("Bearer ")
+            if len(token) >= 4 and token in json.dumps(result, ensure_ascii=False):
                 raise _Failure("gateway_invalid_response", unknown=True)
             if result.get("isError") is True:
                 details = result.get("structuredContent")
