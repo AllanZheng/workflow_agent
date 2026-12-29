@@ -55,17 +55,24 @@ def has_evidence(value) -> bool:
     """空集合、失败封装和单纯 ACK 不算命中，数字零和布尔型业务值仍是有效数据。"""
     containers = ("data", "items", "rows", "results", "records", "hits", "documents", "value", "result")
     metadata = {"ok", "success", "found", "status", "message", "error", "count", "total", "cursor"}
-    while isinstance(value, dict):
-        if (not value or value.get("error") or any(value.get(k) is False for k in ("ok", "success", "found"))
-                or value.get("status") in ("error", "failed", "empty", "unknown", "not_found", "canceled")):
-            return False
-        for key in containers:
-            if key in value:
-                value = value[key]
-                break
-        else:
-            return any(k not in metadata and v not in (None, "", [], {}) for k, v in value.items())
-    return value is not None and value != [] and not (isinstance(value, str) and not value.strip())
+    # 数组或对象本身不能证明命中。只认可至少一条有效业务数据，忽略空行和错误行。
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            if (item.get("error") or any(item.get(k) is False for k in ("ok", "success", "found"))
+                    or item.get("status") in ("error", "failed", "empty", "unknown", "not_found", "canceled")):
+                continue
+            key = next((name for name in containers if name in item), None)
+            if key is not None:
+                pending.append(item[key])
+            else:
+                pending.extend(v for k, v in item.items() if k not in metadata)
+        elif item is not None and (not isinstance(item, str) or item.strip()):
+            return True
+    return False
 
 
 class ToolExecutor:

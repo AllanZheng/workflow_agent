@@ -265,6 +265,10 @@ async def test_main_deadline_is_checked_in_actual_skill_dispatch():
     ({"data": {"rows": []}}, False), ({"ok": True}, False), ({"status": "failed"}, False),
     ({"data": []}, False), ({"ok": True, "value": 0}, True),
     ({"data": {"rows": [{"item": 0}]}}, True), ({"answer": False}, True),
+    ({"rows": [None]}, False), ({"items": [{}]}, False),
+    ({"results": [{"success": False, "value": 2}]}, False),
+    ({"data": {"records": [{"field": "   "}, {"sub": [[], {}]}]}}, False),
+    ({"items": [None, {"answer": False}]}, True), ({"rows": [{"value": 0}]}, True),
 ])
 async def test_usable_data_is_required_for_a_source(value, valid):
     """空集合、失败封装和单纯确认不签发来源，真实的零值保留。"""

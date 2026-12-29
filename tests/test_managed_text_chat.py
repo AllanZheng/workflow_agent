@@ -61,6 +61,36 @@ def frame(payload):
     return "data: " + (payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)) + "\n\n"
 
 
+@pytest.mark.parametrize("case", CASES, ids=["openai", "claude", "gemini"])
+def test_printable_internal_spaces_in_credentials_remain_supported(case):
+    """平台允许的内部空格保留，空白和换行必须在请求前拒绝。"""
+    async def scenario():
+        """真实环回服务确认独立模型凭据未被截断。"""
+        calls = []
+        upstream = FastAPI()
+
+        @upstream.post(case["path"])
+        async def respond(request: Request):
+            """只记录是否收到预期凭据。"""
+            calls.append(any("example key" in value for value in request.headers.values()))
+            return case["response"]
+
+        async with serve(upstream) as base, httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=managed()), base_url="http://local"
+        ) as client:
+            data = envelope(case, base)
+            for key in ("  ", "trailing ", " leading", "header\nline", "example key"):
+                data["model_connection"].update(auth_mode="api_key", api_key=key)
+                response = await client.post("/runs", json=data)
+                assert response.status_code == (200 if key == "example key" else 422)
+                if key == "example key":
+                    assert response.json()["status"] == "completed"
+                    assert key not in response.text
+            assert calls == [True]
+
+    asyncio.run(scenario())
+
+
 async def sse(response):
     async for line in response.aiter_lines():
         if line.startswith("data: "):

@@ -221,7 +221,9 @@ def build_http_app(settings: dict[str, Any]) -> Any:
             _ = url.port
         except ValueError:
             raise HTTPException(422, "invalid model endpoint") from None
-        if auth_mode == "api_key" and (not isinstance(key, str) or not re.fullmatch(r"[!-~]+", key)):
+        # 保留平台允许的可打印内部空格，拒绝空值、首尾空白与控制字符。
+        if auth_mode == "api_key" and (not isinstance(key, str) or not key or key != key.strip()
+                                       or not key.isascii() or not key.isprintable()):
             raise HTTPException(422, "invalid API Key for managed connection")
         limit_in, limit_out = connection.get("input_token_limit"), connection.get("output_token_limit")
         if any(type(value) is not int or value <= 0 for value in (limit_in, limit_out)):
