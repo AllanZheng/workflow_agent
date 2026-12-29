@@ -191,6 +191,9 @@ class ManagedToolModel:
         """严格收齐结束标志，网络故障不在客户端重试。"""
         conn, protocol = self.connection, self._protocol
         body = protocol.message_body(conn, messages, streaming)
+        # 关闭推理的工具聊天需逐字复制本轮来源。其余连接不额外指定采样选项。
+        if body.get("reasoning_effort") == "none":
+            body["temperature"] = 0
         if tools:
             body["tools"] = tools
         if streaming:

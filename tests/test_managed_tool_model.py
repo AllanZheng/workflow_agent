@@ -98,6 +98,37 @@ async def stream_packets(items):
         await endpoint.aclose()
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("non_reasoning", [False, True])
+async def test_citation_sampling_only_when_non_reasoning_is_explicit(streaming, non_reasoning):
+    """明确关闭推理的工具连接采用低随机性，未声明的模型保留原参数。"""
+    bodies = []
+
+    def respond(request):
+        """保留引用标记原文，验证同步、流式与禁用工具的最后一次总结。"""
+        bodies.append(json.loads(request.content))
+        reply = packet(text="值 [src_c1]", finish="stop", field="delta" if streaming else "message")
+        if streaming:
+            return httpx.Response(200, text=frame(reply) + frame("[DONE]"))
+        return httpx.Response(200, json=reply)
+
+    endpoint = model(respond, stream=streaming)
+    if not non_reasoning:
+        endpoint.connection.protocol_options.pop("reasoning_effort")
+    try:
+        for tools in (TOOLS, []):
+            result, = [event async for event in endpoint.stream(MESSAGES, tools, {})]
+            assert result.text == "值 [src_c1]"
+        assert len(bodies) == 2
+        for body in bodies:
+            if non_reasoning:
+                assert body["temperature"] == 0
+            else:
+                assert "temperature" not in body
+    finally:
+        await endpoint.aclose()
+
+
 async def test_interleaved_deltas_and_usage_only_tail():
     """分片按索引还原。相同普通增量不能误当重复快照。"""
     result, = await stream_packets([
