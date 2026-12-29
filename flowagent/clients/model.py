@@ -117,16 +117,27 @@ class OpenAICompatibleModel(Model):
         self._api_key = api_key  # 请求级凭据可经 set_api_key 换发；不落日志
         self._extra_body = dict(extra_body or {})
         self._client = client
+        self._owned_clients: list[Any] = []
         self._on_request = on_request
 
     def _ensure_client(self) -> Any:
+        """按需创建 SDK，保留换发凭据前的自有连接，交由同一次 Run 释放。"""
         if self._client is None:
             from openai import AsyncOpenAI
             self._client = AsyncOpenAI(
                 base_url=self.base_url, api_key=self._api_key,
                 max_retries=0, timeout=self.timeout_seconds,
             )
+            self._owned_clients.append(self._client)
         return self._client
+
+    async def aclose(self) -> None:
+        """在发起请求的事件循环内释放自建连接，外部注入的客户端由其所有者关闭。"""
+        while self._owned_clients:
+            client = self._owned_clients.pop()
+            if self._client is client:
+                self._client = None
+            await close_async_resource(client)
 
     def set_api_key(self, api_key: str) -> None:
         """平台预授权换发后更新凭据；既有 client 随之重建。"""

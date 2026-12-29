@@ -50,6 +50,7 @@ class RequestCapabilities:
     skills: Any = None
     diagnostics: dict[str, Any] = field(default_factory=dict)
     model_context: ModelRequestContext | None = None
+    model_closer: Callable[[], Any] | None = field(default=None, repr=False)
 
 
 def build_capabilities(
@@ -120,7 +121,7 @@ def build_capabilities(
         skills.bind_execution(request.execution_id, request.binding_generation)
 
     return RequestCapabilities(request=request, model=model, tools=tools, skills=skills,
-                               model_context=model_context)
+                               model_context=model_context, model_closer=inner_model.aclose)
 
 
 class _BoundSkillLoader:
@@ -148,6 +149,9 @@ def context_factory(platform_policy: dict[str, Any] | None = None) -> Callable[[
             budget=budget_from_request(request, platform_policy),
             run_id=str(uuid.UUID(request.execution_id)),
         )
+        # 授权层和上下文包装层不持有底层连接，释放钩子直接归属于请求。
+        if caps.model_closer is not None:
+            ctx.closers.append(caps.model_closer)
         if caps.model_context is not None:
             caps.model_context.context_bytes = ctx.budget.context_bytes
             caps.model_context.usage = ctx.usage

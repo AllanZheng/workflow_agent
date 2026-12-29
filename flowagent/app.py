@@ -121,6 +121,8 @@ def build_runner(
             extra_body=model_spec.get("extra_body"),
         )
         ctx = RunContext(model=model, budget=build_budget(profile))
+        if callable(getattr(model, "aclose", None)):
+            ctx.closers.append(model.aclose)
         if mcp_configs:
             # CompositeTools 的开闭由 Runner finally 经 reclaim 钩子处理（见 _attach）。
             _attach_lazy_tools(ctx, mcp_configs)
