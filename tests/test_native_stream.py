@@ -100,6 +100,67 @@ def _assert_stream_contract(events: list[RunEvent], status: Status) -> dict[str,
 # ---------------------------------------------------------------- S02：终态
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_terminal_after_paused_reader_keeps_public_sequence(cancel: bool) -> None:
+    """固定首帧后暂停读取，待执行退出再收尾，验证未交付正文与事件序号。"""
+    resume = asyncio.Event()
+    finished = asyncio.Event()
+    ctx = make_context()
+
+    class ObservedRunner(Runner):
+        async def execute(self, *args, **kwargs):
+            """终态实际入队后再允许测试端继续读取，避免依赖调度速度。"""
+            try:
+                return await super().execute(*args, **kwargs)
+            finally:
+                finished.set()
+
+    async def work(inputs, context):
+        """在消费者停读期间产生进度和未读正文，再触发失败或取消。"""
+        await resume.wait()
+        context.emit(EventKind.STEP_STARTED, {"round": 1})
+        await context.emit_async(EventKind.TEXT_DELTA, {"text": "未交付正文"})
+        if cancel:
+            context.cancel()
+        raise FlowAgentCoreError(ErrorCode.MODEL_INVALID_RESPONSE, "invalid response")
+
+    runner = ObservedRunner(
+        workflows={"job": WorkflowSpec(name="job", run=work)},
+        context_factory=lambda: ctx, fallback_owner="caller",
+    )
+    stream = runner.stream(RunInput(workflow="job"), context=ctx if cancel else None)
+    try:
+        first = await anext(stream)
+        resume.set()
+        await asyncio.wait_for(finished.wait(), timeout=5)
+        events = [first] + [event async for event in stream]
+    finally:
+        await stream.aclose()
+    result = _assert_stream_contract(events, Status.CANCELLED if cancel else Status.FAILED)
+    assert not result["reply"] and not _indices(events, EventKind.TEXT_DELTA)
+    if not cancel:
+        assert _indices(events, EventKind.STEP_STARTED) == [1]
+    assert not runner._active
+
+
+async def test_progress_overflow_keeps_body_and_terminal_sequence() -> None:
+    """同步进度超过队列容量时，已接收的正文和终态仍紧接最后一条可见进度。"""
+    async def work(inputs, ctx):
+        """一次连续产生超过有界队列容量的事件，强制走进度丢弃路径。"""
+        for index in range(1200):
+            ctx.emit(EventKind.STEP_STARTED, {"round": index})
+        return RunResult(run_id="", status=Status.COMPLETED, reply="完整结果")
+
+    runner = Runner(
+        workflows={"job": WorkflowSpec(name="job", run=work)},
+        context_factory=_context_factory(FakeModel()),
+    )
+    events = await asyncio.wait_for(_stream(runner, RunInput(workflow="job")), timeout=5)
+    result = _assert_stream_contract(events, Status.COMPLETED)
+    assert [event.data["text"] for event in events if event.kind is EventKind.TEXT_DELTA] == [result["reply"]]
+    assert result["reply"] == "完整结果"
+
+
 async def test_stream_completed_matches_run_reply() -> None:
     """S02：completed 终态；同输入跑 run() 与 stream()，reply 必须一致。"""
     model = FakeModel(default_text="完成答复")

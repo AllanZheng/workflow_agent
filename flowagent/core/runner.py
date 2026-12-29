@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import Any, AsyncIterator, Callable
 
 from flowagent.core.agent import AgentOutcome, ToolRegistry, run_agent
@@ -86,19 +87,28 @@ class Runner:
         space_available = asyncio.Event()
 
         def sink(event: RunEvent) -> None:
+            """尽力转发进度，最终正文和终态单独执行背压。"""
             try:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
                 pass  # 进度可丢弃，最终正文/终态另走异步背压。
 
         async def sink_async(event: RunEvent) -> None:
+            """过滤未交付正文，并为错误终态预留空间，停读时也能释放执行号。"""
             result = event.data.get("_result")
             failed = event.kind is EventKind.RUN_FINISHED and result is not None and result.status in (
                 Status.FAILED, Status.CANCELLED)
             if failed and (context is None or context.cancelled or queue.full()):
-                # 不再需要的未交付正文和进度必须让位给错误终态，停读时也能释放执行号。
+                # 普通失败保留进度。取消或积压时只保留尚未交付的首帧。
+                keep_progress = result.status is Status.FAILED and not queue.full()
+                pending = []
                 while not queue.empty():
-                    queue.get_nowait()
+                    item = queue.get_nowait()
+                    if item is not None and item.kind is not EventKind.TEXT_DELTA:
+                        if keep_progress or item.kind is EventKind.RUN_STARTED:
+                            pending.append(item)
+                for item in pending:
+                    queue.put_nowait(item)
                 space_available.set()
             while queue.full():
                 space_available.clear()
@@ -114,6 +124,7 @@ class Runner:
 
         task = asyncio.create_task(self._execute_and_signal(queue, sink, sink_async, request, context))
         stream_ctx: RunContext | None = None
+        delivered = 0
         try:
             while True:
                 event = await queue.get()
@@ -129,7 +140,9 @@ class Runner:
                         and stream_ctx.budget.remaining_total_ms() <= 0)
                     if stopped:
                         continue
-                yield event
+                # 生产序号包含被丢弃的进度和取消后的正文。公开序号只统计实际交付的帧。
+                yield event if event.seq == delivered else replace(event, seq=delivered)
+                delivered += 1
                 if event.kind is EventKind.RUN_FINISHED:
                     break
         finally:
